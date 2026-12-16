@@ -73,10 +73,14 @@ TwoMLSPQBinding/two_mls_pq.swift` vs main's vendored copy):
   main's, and every pin method exists in main.
 - The only main-only additions are `migrationExport()` and the `SessionMigration*` record
   types + their `FfiConverterType…` helpers. **The facade never touches either.**
-- The `binding_contract_version()` function returns **33 at the pin** and **36 at main**;
+- The `binding_contract_version()` function returns **33 at the pin** and **37 at main**;
   the uniffi *scaffolding* version constant is `30` in both (unrelated to the contract
   function). The ledger records 33, and `bindingContractMatchesLedger` fail-fasts the pin
   run if the linked binary is not the pin build (e.g. the released v0.10.0 binary).
+- Persistence is the one surface with no intersection: the pin pushes through the
+  `ArchiveSink` callback, while main (contract 37+) queues blobs for `takePersisted()`.
+  `RecordingSink` branches on `TWOMLSPQ_PIN_BINDING`, which `Package.swift` defines for the
+  pin run.
 
 So the legal subset the facade uses is the entire session/invitation/principal surface
 *except* `migrationExport` / `SessionMigration*`.

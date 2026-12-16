@@ -43,8 +43,6 @@ hub for group operations (see [Concepts](./concepts.md)).
   internally and are independent of it.
 - `client_id() -> ClientId` — the identity bytes.
 - `generate_key_package(suite) -> Vec<u8>` — one MLS key package.
-- `generate_combiner_key_package() -> CombinerKeyPackage` — paired classical +
-  ML-KEM-768 key packages sharing one `ClientId`.
 - `generate_invitation(last_resort) -> Vec<u8>` — capture a combiner key package's
   private material, with the signing identity, into a self-contained invitation archive,
   purging the identity's own copies. `last_resort` picks the key package's lifetime,
@@ -61,11 +59,11 @@ The receiving side of a published key package — no live client required.
   package's private material, the consumed-remote set, the spawned-group forward table,
   and the processed-welcome ledger. Named `restore`, not `new` — the state lives in the
   bytes.
-- `install_sink(sink)` — attach the `ArchiveSink` this invitation pushes to after every
+- `enable_persistence()` / `take_persisted()` — start queueing a `Checkpoint` after every
   state-advancing `receive` (once-only — a second call is `SinkAlreadyInstalled`; the
-  first pushes a baseline `Checkpoint`). Persistence is push, not pull — the old
-  `archive()` getter is off the FFI (see `TwoMlsPqSession` below for why). `state_seq()`
-  reports the current push sequence.
+  first queues a baseline `Checkpoint`), and drain the queue. The old `archive()` getter
+  is off the FFI (see `TwoMlsPqSession` below for why). `state_seq()` reports the current
+  sequence.
 - `client_id()`, `combiner_key_package()` — what to publish.
 - `receive(welcome, their_classical_key_package, bootstrap_kp_commitment, spawn_token,
   new_client_id, expected_remote,
@@ -106,9 +104,6 @@ The receiving side of a published key package — no live client required.
   The spawned session mirrors the verified binding onto its own send group.
 - `forward_group_id(spawn_token) -> Option<MlsGroupId>` — resolve a replayed
   initial frame to the spawned session's receive group (its classical message-half id).
-- `processed_welcome_group_id(welcome) -> Option<MlsGroupId>` — the content-keyed
-  counterpart: resolve a re-delivered welcome by the digest of its exact bytes, no
-  host token convention needed.
 - `bootstrap_kp_group_id(kp_frame) -> Option<MlsGroupId>` — resolve a §A.1 bootstrap-KP
   frame (`[0x13][KP′]`, the `BootstrapKp` variant `open_initial` opens) to the session
   that owes A.3 for it, keyed on `H(KP′)` against the commitment `receive` pinned. Lets a
@@ -135,8 +130,8 @@ The receiving side of a published key package — no live client required.
   share a `ClientId`.
 - `encode_combiner_key_package` / `decode_combiner_key_package` — the pair as one
   opaque blob for layers that carry it as a single value.
-- `MlsCipherSuite::is_combiner_pq()` / `is_combiner_classical()` — routing signals (true for
-  the PQ `0xFDEA` and classical `0x0003` halves respectively).
+- `MlsCipherSuite` — `new(value)` / `x25519_chacha()` (the suite `generate_key_package`
+  takes) and `value()` (the raw IANA value a parsed key package reports).
 
 **The session id is the initiator's group id.** `derive_session_id(a, b)` was removed in
 contract 31 and its stored replacement `active_session_id()` in contract 32, because both
@@ -169,16 +164,14 @@ for the session's lifetime — pass a **digest** of the app's immutable relation
 identity, not raw identifiers, and never empty (empty is reserved as invalid; `None` is
 the unbound state) — the crate never interprets the bytes (see
 [Group Rules](./group-rules.md) rule 8);
-`accept(client, welcome, their_classical_key_package, bootstrap_kp_commitment,
-expected_app_binding)` — the plaintext-welcome path (tests/embedded); `restore(core, checkpoint)` —
-self-contained restore from the two pushed blobs: they carry the session's signing
+`restore(core, checkpoint)` — self-contained restore from the two persisted blobs: they carry the session's signing
 identity, so restore rebuilds the exact client internally (no client argument),
 byte-exact in ClientId and signing keys, and the restored groups still sign with the keys
 embedded in their snapshots. It reconciles the pair (PQ halves from the checkpoint, the
 rest by higher `state_seq`) and fails closed (`ArchiveInvalid`) on a PQ-epoch manifest
 mismatch.
 
-State: `is_established`, `is_fully_established`, `has_receive_group`,
+State: `is_established`, `is_fully_established`,
 `send_group_id` / `receive_group_id` (the initiator's `send_group_id` is the session id —
 see above; each is a `CombinerGroupId` whose classical half is present from construction),
 `my_principal_state`, `their_principal_state`,
@@ -249,28 +242,29 @@ bind then rides the next message frame's staple, which the peer applies through 
 Side-band frame sizing (Feature B): `set_pad_target(target)` declares the frame-sizing intent.
 `Some(n)` pads each side-band frame up to the co-stapled message's size, capped at the
 push-payload budget `n` bytes, so the two co-stapled payloads are size-indistinguishable to an
-on-path observer; `None` (the default) sends frames at their natural size. Like `install_sink`,
+on-path observer; `None` (the default) sends frames at their natural size. Like `enable_persistence`,
 it is live plumbing outside the archive — set it right after restore, before use.
 
-Persistence (push): attach an `ArchiveSink` with `install_sink` (once-only —
-`SinkAlreadyInstalled` on a second call; the first pushes a baseline `Checkpoint`). The
-session then PUSHES its new state after every state-advancing mutation via
-`persist(seq, kind, bytes)`, where `kind` is **`Core`** (everything but the two ML-KEM
+Persistence (queued): call `enable_persistence` (once-only — `SinkAlreadyInstalled` on a
+second call; the first queues a baseline `Checkpoint`). The session then queues its new
+state after every state-advancing mutation as a `PersistedBlob { seq, kind, bytes }`, which
+the host drains with `take_persisted()` after each call (an erroring one included), where
+`kind` is **`Core`** (everything but the two ML-KEM
 trees; written on classical mutations) or **`Checkpoint`** (the complete state incl. the
 PQ trees; written on PQ-touching mutations and at baseline). The state is **total** — a
-session is always encodable, in any state, so a push never refuses: it serialises the
+session is always encodable, in any state, so a blob never refuses: it serialises the
 current signing identity, both group snapshots, the cross-party PSK ledger, the per-epoch
 listen map, the spawn token, a staged-but-uncommitted rotation, the full PQ round state
 (including a mid-A.4 KEM round), and every parked one-shot frame. The bytes are
-**plaintext secret material**: the sink must seal them before writing (the key belongs in
+**plaintext secret material**: the host must seal them before writing (the key belongs in
 the platform keystore). Serializing a mid-A.4 round costs at most one round of PCS against
 an archive thief who already holds the epoch secrets; discarding the round state instead
 would permanently desync the side-band, so it is not an option.
 
-Push replaced a pull `archive()` getter that was a *move, not a copy* — using the live
+Per-mutation persistence replaced a pull `archive()` getter that was a *move, not a copy* — using the live
 session after snapshotting it, then restoring, rewound the sender ratchet into AEAD nonce
 reuse against a real transcript (security review finding H1). The getter survives only as
-an in-crate test/fuzz helper, off the FFI. Every classical mutation pushes one `Core` and
+an in-crate test/fuzz helper, off the FFI. Every classical mutation queues one `Core` and
 every PQ op one `Checkpoint`, atomically and independently; the PQ trees never move
 between checkpoints, so a `Core` is always consistent with the latest `Checkpoint`
 (the `restore` constructor above reconciles the pair).

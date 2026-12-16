@@ -19,11 +19,6 @@ pub use session::TwoMlsPqSession;
 
 use std::sync::Arc;
 
-#[uniffi::export]
-pub fn version() -> String {
-    env!("CARGO_PKG_VERSION").to_owned()
-}
-
 /// Record-shape contract stamp. Uniffi's load-time checks cover *function*
 /// signatures but NOT `uniffi::Record` field layouts or error-enum variants: a
 /// Record can change shape with every checksum unchanged, and a mismatched
@@ -508,7 +503,17 @@ pub fn version() -> String {
 // binding/binary pair would mis-read the export buffer; no wire, archive, or
 // error-variant change. The mls-rs pin moves to the fork's integration head for the
 // pending-signer, own-proposal, and pending-placement exports this needs.
-const BINDING_CONTRACT_VERSION: u64 = 36;
+//
+// v37: the foreign `ArchiveSink` callback interface is removed — no host function pointer is
+// called from Rust. `install_sink(sink)` becomes `enable_persistence()` on both objects, and
+// the host drains the queued blobs with the new `take_persisted() -> Vec<PersistedBlob>`
+// (new Record) after each state-advancing call; blob bytes, kinds and seqs are unchanged. The
+// exports no Swift caller used are dropped: `version`, `pq_frame_kind`, `MlsCipherSuite`'s
+// `ml_kem_768`/`x25519_aes128`/`is_combiner_pq`/`is_combiner_classical`,
+// `TwoMlsPqPrincipal::generate_combiner_key_package`, `TwoMlsPqSession::accept`/
+// `has_receive_group`, and `TwoMlsPqInvitation::processed_welcome_group_id`. No wire,
+// archive, or error-variant change.
+const BINDING_CONTRACT_VERSION: u64 = 37;
 
 /// See `BINDING_CONTRACT_VERSION`. Exported so the Swift layer can verify the
 /// binding it was generated with matches the binary it loaded.
@@ -597,7 +602,7 @@ pub struct EncryptResult {
     /// staples a fresh commit), the app should wait until it has durably persisted this seq
     /// before transmitting — otherwise a crash-restore could rewind past keys the peer will
     /// rely on. A routine app message re-staples an already-persisted commit, so its
-    /// `depends_on_seq` is already durable and imposes no wait. See `ArchiveSink`.
+    /// `depends_on_seq` is already durable and imposes no wait. See `PersistedBlob`.
     ///
     /// Boundary of the durability gate: only frames that publish key material are gated. A
     /// routine app frame advances the sender ratchet but is NOT gated on that advance being
@@ -694,7 +699,7 @@ impl PrincipalState {
     }
 }
 
-/// Opaque serialised state as pushed to an [`ArchiveSink`]. Sessions restore from the
+/// Opaque serialised state, as queued in a [`PersistedBlob`]. Sessions restore from the
 /// two newest slots via `TwoMlsPqSession.restore(core:checkpoint:)`; invitations from
 /// their monolithic checkpoint via `TwoMlsPqInvitation.restore(archive:)`.
 #[derive(Debug, uniffi::Record)]
@@ -702,7 +707,7 @@ pub struct Archive {
     pub bytes: Vec<u8>,
 }
 
-/// Which persistence slot a pushed blob targets — see [`ArchiveSink`]. `Core` holds
+/// Which persistence slot a queued blob targets — see [`PersistedBlob`]. `Core` holds
 /// everything except the two ML-KEM ratchet trees and is rewritten on every classical
 /// mutation; `Checkpoint` is the complete state (incl. the PQ trees) and is written on every
 /// PQ-touching mutation and at birth. Each slot is upserted atomically and independently, and
@@ -714,34 +719,61 @@ pub enum BlobKind {
     Checkpoint,
 }
 
-/// Foreign-implemented persistence hook: the object PUSHES its new state after every
-/// state-advancing mutation, inverting the old pull-`archive()` model (which was a move, not a
-/// copy — misusing it re-armed AEAD nonce reuse). Pass one per object at construction (or
-/// `None` to opt out, e.g. in tests).
+/// One blob the object queued for persistence. Enable queueing once per object with
+/// `enable_persistence` (which queues a baseline `Checkpoint`), then drain with
+/// `take_persisted` after EVERY state-advancing call — including one that returned an error,
+/// since partial mutations are real. Pull replaces a foreign callback so no host function
+/// pointer is ever called from Rust.
 ///
-/// Contract on the implementer:
-/// - `persist` is called OUTSIDE the object lock, on the calling Rust thread. It MUST be
-///   enqueue-only and non-blocking, and MUST NOT synchronously re-enter this library.
-/// - Exactly one blob per call. Atomically upsert the slot named by `kind` (write-temp-rename,
-///   or a DB row) — a single-object write, never a multi-object one.
-/// - Persists can arrive out of order; keep the newest `seq` per `kind`.
-/// - `archive` is PLAINTEXT SECRET MATERIAL (signing keys, epoch secrets, KEM material) — seal
+/// Contract on the host:
+/// - Atomically upsert the slot named by `kind` (write-temp-rename, or a DB row) — a
+///   single-object write, never a multi-object one. Keep the newest `seq` per `kind`.
+/// - `bytes` is PLAINTEXT SECRET MATERIAL (signing keys, epoch secrets, KEM material) — seal
 ///   it before writing (the key belongs in the platform keystore).
 ///
 /// Driving the object: mutate each session/invitation SEQUENTIALLY — one state-advancing FFI
-/// call at a time per object. The seq/blob-kind model assumes this. Concurrent mutation of one
-/// object can interleave pushes; the worst case a lost or out-of-order checkpoint across a crash
-/// then restores fail-closed (`ArchiveInvalid`), never a stale-PQ splice — an availability loss,
-/// not a safety one.
+/// call at a time per object, draining after each. The seq/blob-kind model assumes this.
 ///
 /// Transmission stays the app's concern: outbound frames carry `depends_on_seq`, and the app
 /// waits until it has durably persisted that `seq` before transmitting frames that publish
 /// stored-private-key material. "Durably persisted seq N" means CONTIGUOUSLY up to N — persist
-/// blobs in `seq` order so a durable `Core` at seq N implies the earlier `Checkpoint` bearing the
-/// PQ keys is durable too.
-#[uniffi::export(with_foreign)]
-pub trait ArchiveSink: Send + Sync {
-    fn persist(&self, seq: u64, kind: BlobKind, archive: Vec<u8>);
+/// blobs in `seq` order (the order `take_persisted` returns them) so a durable `Core` at seq N
+/// implies the earlier `Checkpoint` bearing the PQ keys is durable too.
+#[derive(Debug, uniffi::Record)]
+pub struct PersistedBlob {
+    pub seq: u64,
+    pub kind: BlobKind,
+    pub bytes: Vec<u8>,
+}
+
+/// The per-object persistence queue. `None` until `enable_persistence` (tests, benches and
+/// the NSE never enable it, so nothing is encoded for them); then every state-advancing
+/// mutation appends one blob, in seq order, until the host drains it.
+#[derive(Debug, Default)]
+pub(crate) struct Outbox(Option<Vec<PersistedBlob>>);
+
+impl Outbox {
+    fn enable(&mut self) -> Result<()> {
+        if self.0.is_some() {
+            return Err(TwoMlsPqError::SinkAlreadyInstalled);
+        }
+        self.0 = Some(Vec::new());
+        Ok(())
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn push(&mut self, seq: u64, kind: BlobKind, bytes: Vec<u8>) {
+        if let Some(queue) = self.0.as_mut() {
+            queue.push(PersistedBlob { seq, kind, bytes });
+        }
+    }
+
+    fn take(&mut self) -> Vec<PersistedBlob> {
+        self.0.as_mut().map(std::mem::take).unwrap_or_default()
+    }
 }
 
 #[derive(Debug, uniffi::Record)]
@@ -788,22 +820,6 @@ impl MlsCipherSuite {
         Arc::new(Self { value })
     }
 
-    /// MLS_128_ML_KEM_768_AES128GCM_SHA256_Ed25519 (0xFDEA, FIPS 203)
-    #[uniffi::constructor]
-    pub fn ml_kem_768() -> Arc<Self> {
-        Arc::new(Self {
-            value: Self::ML_KEM_768,
-        })
-    }
-
-    /// MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519 (0x0001)
-    #[uniffi::constructor]
-    pub fn x25519_aes128() -> Arc<Self> {
-        Arc::new(Self {
-            value: Self::DHKEM_X25519_AES128,
-        })
-    }
-
     /// MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519 (0x0003)
     #[uniffi::constructor]
     pub fn x25519_chacha() -> Arc<Self> {
@@ -816,24 +832,27 @@ impl MlsCipherSuite {
     pub fn value(&self) -> u16 {
         self.value
     }
+}
+
+impl MlsCipherSuite {
+    /// MLS_128_ML_KEM_768_AES128GCM_SHA256_Ed25519 (0xFDEA, FIPS 203)
+    #[cfg(any(test, feature = "benchmark_util"))]
+    pub fn ml_kem_768() -> Arc<Self> {
+        Arc::new(Self {
+            value: Self::ML_KEM_768,
+        })
+    }
 
     /// True if this suite is the post-quantum component of the declared Combiner pair
-    /// (`TwoMlsSuite::CURRENT.pair().pq` — ML-KEM-768 today), the PQ half TwoMLS handles.
-    /// Use `is_combiner_classical` to identify the classical half before routing — do not
-    /// route a Combiner classical KP to mls-rs-uniffi-ios. Reads the declared suite, not a
-    /// local constant, so these routing predicates track a future suite variant.
-    ///
-    /// (Renamed from `is_supported` in binding contract v4: the name always meant "is the PQ
-    /// combiner suite", not "is a supported suite".)
+    /// (`TwoMlsSuite::CURRENT.pair().pq` — ML-KEM-768 today). Reads the declared suite, not
+    /// a local constant, so it tracks a future suite variant.
     pub fn is_combiner_pq(&self) -> bool {
         self.value == u16::from(crate::suite::TwoMlsSuite::CURRENT.pair().pq)
     }
 
     /// True if this suite is the classical component of the declared Combiner pair
-    /// (`TwoMlsSuite::CURRENT.pair().classical` — 0x0003 today). When a key package with
-    /// this suite is paired with the declared PQ key package, both belong to TwoMLS as a
-    /// `CombinerKeyPackage` — do not route the classical half to mls-rs-uniffi-ios
-    /// independently.
+    /// (`TwoMlsSuite::CURRENT.pair().classical` — 0x0003 today).
+    #[cfg(test)]
     pub fn is_combiner_classical(&self) -> bool {
         self.value == u16::from(crate::suite::TwoMlsSuite::CURRENT.pair().classical)
     }
@@ -936,10 +955,11 @@ pub enum TwoMlsPqError {
     /// post-commit epochs of both groups.
     #[error("APQInfo missing or inconsistent")]
     ApqInfoMismatch,
-    /// `install_sink` was called on an object that already has a persistence sink. Install
-    /// once, right after construction or restore — a second call would silently orphan the
-    /// first sink (its store would go stale with no further pushes), so it fails fast instead.
-    #[error("a persistence sink is already installed")]
+    /// `enable_persistence` was called on an object that already has persistence enabled.
+    /// Enable once, right after construction or restore — a second call would re-baseline a
+    /// host that is already persisting, so it fails fast instead. (Name kept from the
+    /// retired foreign-sink API so the error enum's shape is unchanged.)
+    #[error("persistence is already enabled")]
     SinkAlreadyInstalled,
     /// The `AppBinding` app-state binding failed verification: a welcome's binding does
     /// not equal the caller's `expected_app_binding` (absent-when-expected is a

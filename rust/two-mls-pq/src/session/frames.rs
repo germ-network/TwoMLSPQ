@@ -217,7 +217,6 @@ pub enum SideBandSealing {
 /// any byte that is not one of the six side-band tags — the host treats that as a malformed
 /// side-band frame. Single source of truth for the wire tags: the host dispatches on the
 /// returned kind rather than matching raw bytes it would otherwise have to keep in sync here.
-#[uniffi::export]
 pub fn pq_frame_kind(tag: u8) -> Option<PqFrameKind> {
     Some(match tag {
         PQ_BOOTSTRAP_KP_TAG => PqFrameKind::BootstrapKeyPackage,

@@ -509,16 +509,15 @@ struct SessionInner {
     /// the `ESTABLISHMENT_HANDOFF_TAG` framing of `[envelope][bare welcome]` and the
     /// emission gates open. Rides the archive.
     establishment_envelope: Option<Vec<u8>>,
-    /// The foreign persistence hook this session pushes to after every state-advancing
-    /// mutation (see `mutate_and_persist`). `None` opts out of push persistence (tests,
-    /// benches, fuzz). Not part of the archive — it is live plumbing supplied at every
-    /// construction/restore.
-    sink: Option<Arc<dyn crate::ArchiveSink>>,
+    /// The persistence queue every state-advancing mutation appends to once the host
+    /// enables it (see `mutate_and_persist`). Disabled for tests, benches, fuzz. Not part of
+    /// the archive — it is live plumbing re-enabled after every construction/restore.
+    outbox: crate::Outbox,
     /// The caller's side-band frame-sizing intent (Feature B). `None` (the default) leaves
     /// frames at their natural size. `Some(n)` asks `seal_side_band` to grow each frame up to
     /// `min(n, last_message_frame_len)` — today equalizing it with the co-stapled message so the
     /// two are size-indistinguishable, with `n` a push-payload budget cap. Set via
-    /// `set_pad_target` (mirrors `install_sink`), not serialized — like `sink`, it is live
+    /// `set_pad_target` (mirrors `enable_persistence`), not serialized — like `outbox`, it is live
     /// plumbing re-supplied after every restore.
     pad_target: Option<u64>,
     /// The sealed length of the last message frame `encrypt` built, the size `seal_side_band`
@@ -615,6 +614,28 @@ fn apq_epochs(group: &CombinerGroup) -> crate::ApqEpochs {
 }
 
 impl SessionInner {
+    fn encode_blob(&mut self, kind: crate::BlobKind) -> Result<Vec<u8>> {
+        match kind {
+            crate::BlobKind::Core => archive::encode_core(self),
+            crate::BlobKind::Checkpoint => archive::encode_checkpoint(self),
+        }
+    }
+
+    /// Bump `state_seq` and queue a `kind` blob of the current state, for take-style
+    /// mutators outside `mutate_and_persist`. An (unreachable) encode failure skips the blob,
+    /// like a saturated counter.
+    fn bump_and_queue(&mut self, kind: crate::BlobKind) {
+        let Some(seq) = self.state_seq.checked_add(1) else {
+            return;
+        };
+        self.state_seq = seq;
+        if self.outbox.is_enabled() {
+            if let Ok(bytes) = self.encode_blob(kind) {
+                self.outbox.push(seq, kind, bytes);
+            }
+        }
+    }
+
     /// Both PQ halves live — i.e. A.3 has completed on this side. The inner-lock twin of
     /// [`TwoMlsPqSession::is_fully_established`], for guards that already hold the lock.
     fn pq_halves_live(&self) -> bool {
@@ -1316,10 +1337,10 @@ fn build_session(
             expected_bootstrap_kp_commitment: None,
             requires_establishment_envelope: false,
             establishment_envelope: None,
-            // Attached post-construction via `install_sink` (which also pushes the baseline
+            // Enabled post-construction via `enable_persistence` (which also queues the baseline
             // checkpoint); a fresh session starts with no persistence hook.
-            sink: None,
-            // Feature B side-band sizing intent: off until the host sets it (mirrors `sink`).
+            outbox: crate::Outbox::default(),
+            // Feature B side-band sizing intent: off until the host sets it (mirrors `outbox`).
             pad_target: None,
             last_message_frame_len: 0,
         }),
@@ -1425,9 +1446,9 @@ impl TwoMlsPqSession {
     }
 
     /// The persistence choke point: run a state-advancing mutation under the lock, bump the
-    /// mutation counter, then push the resulting blob to the sink (if any) OUTSIDE the lock.
+    /// mutation counter, then queue the resulting blob (if persistence is enabled).
     /// `kind` is the blob a mutation of this shape produces — `Core` for classical mutations,
-    /// `Checkpoint` for PQ-touching ones (see the footprint table). Pushes even when `f`
+    /// `Checkpoint` for PQ-touching ones (see the footprint table). Queues even when `f`
     /// returns `Err` (partial mutations are real — e.g. the eager cross-injection watermark
     /// advance); an encode failure after a *successful* mutation is surfaced so the app
     /// retries rather than transmitting against an un-persisted state.
@@ -1438,7 +1459,7 @@ impl TwoMlsPqSession {
     ) -> Result<T> {
         let mut inner = self.lock();
         // Bump BEFORE running the mutation so a staple-setting mutation can record the seq this
-        // push will land at (that seq feeds `depends_on_seq` on the frame it produces).
+        // blob will land at (that seq feeds `depends_on_seq` on the frame it produces).
         // `checked_add` never wraps (2^64 mutations is unreachable — ~585k years at 1M/s); if it
         // somehow saturated we run the mutation without persisting rather than corrupt the seq
         // ordering that gates transmission. No panic (the crate denies it).
@@ -1448,17 +1469,12 @@ impl TwoMlsPqSession {
         }
         let seq = inner.state_seq;
         let result = f(&mut inner);
-        let Some(sink) = inner.sink.clone() else {
+        if !inner.outbox.is_enabled() {
             return result;
-        };
-        let encoded = match kind {
-            crate::BlobKind::Core => archive::encode_core(&mut inner),
-            crate::BlobKind::Checkpoint => archive::encode_checkpoint(&mut inner),
-        };
-        drop(inner);
-        match encoded {
+        }
+        match inner.encode_blob(kind) {
             Ok(bytes) => {
-                sink.persist(seq, kind, bytes);
+                inner.outbox.push(seq, kind, bytes);
                 result
             }
             // Encode failed AFTER the mutation (unreachable in practice): if the mutation
@@ -1470,28 +1486,13 @@ impl TwoMlsPqSession {
         }
     }
 
-    /// Bump the counter and push a fresh blob of `kind` for a mutator that can't run inside
+    /// Bump the counter and queue a fresh blob of `kind` for a mutator that can't run inside
     /// `mutate_and_persist` (e.g. it re-acquires the lock internally). Call at the end, after
     /// the mutator has released the lock: it encodes the CURRENT state, so it captures the
     /// mutation even though the bump happens in a separate lock acquisition (mutations are
-    /// serialized per session, so nothing slips between). No-ops without a sink.
+    /// serialized per session, so nothing slips between).
     fn persist_after(&self, kind: crate::BlobKind) {
-        let mut inner = self.lock();
-        match inner.state_seq.checked_add(1) {
-            Some(s) => inner.state_seq = s,
-            None => return,
-        }
-        let seq = inner.state_seq;
-        if let Some(sink) = inner.sink.clone() {
-            let bytes = match kind {
-                crate::BlobKind::Core => archive::encode_core(&mut inner),
-                crate::BlobKind::Checkpoint => archive::encode_checkpoint(&mut inner),
-            };
-            if let Ok(bytes) = bytes {
-                drop(inner);
-                sink.persist(seq, kind, bytes);
-            }
-        }
+        self.lock().bump_and_queue(kind);
     }
 
     /// Shared body of the two pre-establishment attach setters: guard (initiator-only —
@@ -1631,7 +1632,10 @@ impl TwoMlsPqSession {
         session.lock().record_pq_header_key()?;
         Ok(session)
     }
+}
 
+#[cfg(test)]
+impl TwoMlsPqSession {
     /// Join a session from an APQWelcome produced by the remote `initiate`.
     /// Retrieve this party's return Welcome via `pending_outbound`.
     ///
@@ -1656,7 +1660,6 @@ impl TwoMlsPqSession {
     /// `bootstrap_kp_commitment` is `H(initiator's PQ keyPackage)` from the SIGNED
     /// establishment payload — the A.3 bootstrap KP′ must hash to it before BSG-PQ is
     /// built around it (see `pq_bootstrap_respond`).
-    #[uniffi::constructor]
     pub fn accept(
         client: Arc<TwoMlsPqPrincipal>,
         welcome: Vec<u8>,
@@ -1862,7 +1865,7 @@ impl TwoMlsPqSession {
         session.lock().record_listen_rendezvous()?;
         session.lock().record_pq_header_key()?;
         // R1: set the spawn token during construction so it rides the baseline checkpoint
-        // `install_sink` later pushes (the old post-construction `set_spawn_token`, run after
+        // `enable_persistence` later queues (the old post-construction `set_spawn_token`, run after
         // the session was already handed to the caller, could be missed).
         if let Some(token) = spawn_token {
             session.lock().spawn_token = Some(token);
@@ -1873,32 +1876,32 @@ impl TwoMlsPqSession {
 
 #[uniffi::export]
 impl TwoMlsPqSession {
-    /// Attach the persistence hook (see [`crate::ArchiveSink`]) this session pushes to after
-    /// every state-advancing mutation, and immediately push a baseline `Checkpoint` at the
-    /// current `state_seq` so the sink starts from a complete snapshot. Call once, right after
-    /// construction or restore and before using the session — mutations made before installing
-    /// are not pushed (a fresh session has none; a restored one re-baselines here). Installing
+    /// Start queueing a blob after every state-advancing mutation (see
+    /// [`crate::PersistedBlob`]), and immediately queue a baseline `Checkpoint` at the current
+    /// `state_seq` so the host starts from a complete snapshot. Call once, right after
+    /// construction or restore and before using the session — mutations made before enabling
+    /// are not queued (a fresh session has none; a restored one re-baselines here). Enabling
     /// does not itself advance `state_seq`. Once-only: a second call returns
-    /// `SinkAlreadyInstalled` rather than silently orphaning the first sink.
-    pub fn install_sink(&self, sink: Arc<dyn crate::ArchiveSink>) -> Result<()> {
+    /// `SinkAlreadyInstalled`.
+    pub fn enable_persistence(&self) -> Result<()> {
         let mut inner = self.lock();
-        // Install exactly once. A second call would silently orphan the first sink (all future
-        // pushes go to the new one), so reject it rather than fail quietly at restore time.
-        if inner.sink.is_some() {
-            return Err(TwoMlsPqError::SinkAlreadyInstalled);
-        }
-        inner.sink = Some(Arc::clone(&sink));
+        inner.outbox.enable()?;
         let seq = inner.state_seq;
         let bytes = archive::encode_checkpoint(&mut inner)?;
-        drop(inner);
-        sink.persist(seq, crate::BlobKind::Checkpoint, bytes);
+        inner.outbox.push(seq, crate::BlobKind::Checkpoint, bytes);
         Ok(())
+    }
+
+    /// Drain the blobs queued since the last call, in `seq` order. Call after every
+    /// state-advancing call (an erroring one included). Empty while persistence is disabled.
+    pub fn take_persisted(&self) -> Vec<crate::PersistedBlob> {
+        self.lock().outbox.take()
     }
 
     /// Declare the side-band frame-sizing intent (Feature B). `Some(n)` asks the session to grow
     /// each side-band frame up to the co-stapled message's size, capped at the push-payload budget
     /// `n` bytes, so the two co-stapled payloads become size-indistinguishable to an on-path
-    /// observer; `None` (the default) sends frames at their natural size. Like `install_sink`,
+    /// observer; `None` (the default) sends frames at their natural size. Like `enable_persistence`,
     /// this is live plumbing outside the archive — set it right after restore, before use.
     pub fn set_pad_target(&self, target: Option<u64>) {
         self.lock().pad_target = target;
@@ -1937,19 +1940,10 @@ impl TwoMlsPqSession {
         } else {
             Some(frame)
         };
-        // The take advanced state (whatever the seal returned) — persist Core. Push keyed on
-        // the take, not `out`: an (unreachable) post-establishment seal failure still consumed
+        // The take advanced state (whatever the seal returned) — persist Core. Keyed on the
+        // take, not `out`: an (unreachable) post-establishment seal failure still consumed
         // the parked frame.
-        if let Some(s) = inner.state_seq.checked_add(1) {
-            inner.state_seq = s;
-        }
-        let seq = inner.state_seq;
-        if let Some(sink) = inner.sink.clone() {
-            if let Ok(bytes) = archive::encode_core(&mut inner) {
-                drop(inner);
-                sink.persist(seq, crate::BlobKind::Core, bytes);
-            }
-        }
+        inner.bump_and_queue(crate::BlobKind::Core);
         out
     }
 
@@ -2109,10 +2103,6 @@ impl TwoMlsPqSession {
         inner.send_group.is_some() && inner.recv_group.is_some()
     }
 
-    pub fn has_receive_group(&self) -> bool {
-        self.lock().recv_group.is_some()
-    }
-
     pub fn my_principal_state(&self) -> PrincipalState {
         self.lock().my_state.clone()
     }
@@ -2178,6 +2168,13 @@ impl TwoMlsPqSession {
                     .unwrap_or_default(),
             },
         })
+    }
+}
+
+#[cfg(test)]
+impl TwoMlsPqSession {
+    pub fn has_receive_group(&self) -> bool {
+        self.lock().recv_group.is_some()
     }
 }
 

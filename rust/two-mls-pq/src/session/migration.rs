@@ -132,7 +132,7 @@
 //!
 //! Emits plaintext secret material (group snapshots, signing keys, HPKE
 //! secrets, any mid-round KEM material) — the caller seals; this inherits the
-//! `ArchiveSink` contract, exactly as the invitation export does. No `Debug`
+//! `PersistedBlob` contract, exactly as the invitation export does. No `Debug`
 //! on any record: a derived impl would print plaintext key material.
 
 use std::sync::Arc;
@@ -1240,7 +1240,7 @@ impl TwoMlsPqSession {
     /// what still refuses.
     ///
     /// Emits plaintext secret material — the caller seals (the
-    /// `ArchiveSink` contract). PQ secrets use the CryptoKit 96-byte
+    /// `PersistedBlob` contract). PQ secrets use the CryptoKit 96-byte
     /// representation; under `awslc` the length guards fail as
     /// `ArchiveInvalid`.
     pub fn migration_export(&self) -> Result<SessionMigrationExport> {

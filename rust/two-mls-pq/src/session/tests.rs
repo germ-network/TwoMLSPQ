@@ -2312,8 +2312,7 @@ fn test_bind_refuses_a_poisoned_send_pq_before_the_ephemeral_is_spent() {
     }
 
     // Refused as a pure no-op: retriable, and it never reaches the persist choke point.
-    let sink = Arc::new(RecordingSink::default());
-    assert_ok!(bob.install_sink(sink.clone()));
+    let sink = RecordingSink::install(&bob);
     let before = sink.kinds().len();
     assert_err!(
         bob.pq_ratchet_bind(ct.clone()),
@@ -2366,8 +2365,7 @@ fn test_bind_trigger_failure_past_the_consume_is_fatal_and_does_not_heal_on_rest
     assert_ok!(alice.pq_ratchet_respond(ek));
     let ct = assert_some!(alice.pq_take_pending_outbound());
 
-    let sink = Arc::new(RecordingSink::default());
-    assert_ok!(bob.install_sink(sink.clone()));
+    let sink = RecordingSink::install(&bob);
     {
         let mut inner = bob.lock();
         let send_pq = inner
@@ -3001,42 +2999,54 @@ fn message_round(sender: &Arc<TwoMlsPqSession>, receiver: &Arc<TwoMlsPqSession>,
     );
 }
 
-/// Restore `session` through the PUSH path: attach a recording sink (whose `install_sink`
+/// Restore `session` through the queued path: attach a recording sink (whose `enable_persistence`
 /// pushes a baseline checkpoint of the current state), then rebuild from the pushed blobs.
 /// The whole archive/restore corpus therefore flows through `ArchiveSink` + `restore`,
 /// not just the legacy whole-blob `archive()`. (Equivalent outcome — the baseline checkpoint
-/// is the full state — while exercising install_sink/encode_checkpoint/reconcile.)
+/// is the full state — while exercising enable_persistence/encode_checkpoint/reconcile.)
 fn round_trip(session: &Arc<TwoMlsPqSession>) -> Arc<TwoMlsPqSession> {
-    let sink = Arc::new(RecordingSink::default());
-    assert_ok!(session.install_sink(sink.clone()));
+    let sink = RecordingSink::install(session);
     assert_ok!(TwoMlsPqSession::restore(
         sink.latest(crate::BlobKind::Core),
         sink.latest(crate::BlobKind::Checkpoint),
     ))
 }
 
-/// A push-persistence sink that records every blob (the test analogue of a persistence
-/// layer). `latest` returns the newest blob of a kind — exactly the newest-per-slot the
-/// `ArchiveSink` contract asks a real sink to keep.
-#[derive(Default)]
+/// Records every blob a session queues (the test analogue of a persistence layer), draining
+/// the session's queue on each read. `latest` returns the newest blob of a kind — exactly the
+/// newest-per-slot the `PersistedBlob` contract asks a real host to keep.
 struct RecordingSink {
+    session: Arc<TwoMlsPqSession>,
     pushes: std::sync::Mutex<Vec<(u64, crate::BlobKind, Vec<u8>)>>,
 }
 
 impl RecordingSink {
+    /// Enable persistence on `session` and record what it queues from here on.
+    fn install(session: &Arc<TwoMlsPqSession>) -> Self {
+        assert_ok!(session.enable_persistence());
+        Self {
+            session: Arc::clone(session),
+            pushes: std::sync::Mutex::default(),
+        }
+    }
+
+    fn drained(&self) -> std::sync::MutexGuard<'_, Vec<(u64, crate::BlobKind, Vec<u8>)>> {
+        let mut pushes = self.pushes.lock().unwrap_or_else(|e| e.into_inner());
+        pushes.extend(
+            self.session
+                .take_persisted()
+                .into_iter()
+                .map(|b| (b.seq, b.kind, b.bytes)),
+        );
+        pushes
+    }
+
     fn kinds(&self) -> Vec<crate::BlobKind> {
-        self.pushes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|(_, k, _)| *k)
-            .collect()
+        self.drained().iter().map(|(_, k, _)| *k).collect()
     }
 
     fn latest(&self, kind: crate::BlobKind) -> Option<crate::Archive> {
-        self.pushes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        self.drained()
             .iter()
             .filter(|(_, k, _)| *k == kind)
             .max_by_key(|(seq, _, _)| *seq)
@@ -3046,24 +3056,14 @@ impl RecordingSink {
     }
 }
 
-impl crate::ArchiveSink for RecordingSink {
-    fn persist(&self, seq: u64, kind: crate::BlobKind, archive: Vec<u8>) {
-        self.pushes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((seq, kind, archive));
-    }
-}
-
 /// End-to-end smoke test of the push path: install a sink, drive classical + PQ ops, and
 /// confirm the blob kinds, then restore from the pushed blobs and keep messaging.
 #[test]
 fn test_push_persistence_smoke() {
     let (alice, bob) = establish_full();
 
-    let sink = Arc::new(RecordingSink::default());
-    // `install_sink` pushes exactly one baseline checkpoint.
-    assert_ok!(alice.install_sink(sink.clone()));
+    // `enable_persistence` queues exactly one baseline checkpoint.
+    let sink = RecordingSink::install(&alice);
     assert_eq!(sink.kinds(), vec![crate::BlobKind::Checkpoint]);
 
     // Classical message rounds push ONLY Core — never re-encode the ML-KEM trees.
@@ -3096,21 +3096,18 @@ fn test_push_persistence_smoke() {
     message_round(&restored, &bob, b"restore->bob");
 }
 
-/// `install_sink` is once-only: a second call is rejected rather than silently orphaning the
-/// first sink (whose store would then go stale with no error).
+/// `enable_persistence` is once-only: a second call is rejected rather than re-baselining a
+/// host that is already persisting.
 #[test]
-fn test_install_sink_rejects_second_call() {
+fn test_enable_persistence_rejects_second_call() {
     let (alice, _bob) = establish_full();
-    let first = Arc::new(RecordingSink::default());
-    assert_ok!(alice.install_sink(first.clone()));
-    let second = Arc::new(RecordingSink::default());
+    let sink = RecordingSink::install(&alice);
     assert_err!(
-        alice.install_sink(second.clone()),
+        alice.enable_persistence(),
         TwoMlsPqError::SinkAlreadyInstalled
     );
-    // The rejected sink received nothing; the first stays the live one.
-    assert_eq!(second.kinds().len(), 0);
-    assert_eq!(first.kinds(), vec![crate::BlobKind::Checkpoint]);
+    // The rejected call queued nothing beyond the first baseline.
+    assert_eq!(sink.kinds(), vec![crate::BlobKind::Checkpoint]);
 }
 
 /// Guard-first discipline: a call that fails a precondition (or is an idempotent no-op) mutates
@@ -3120,8 +3117,7 @@ fn test_install_sink_rejects_second_call() {
 #[test]
 fn test_guard_first_rejection_neither_pushes_nor_bumps() {
     let (alice, bob) = establish_full();
-    let sink = Arc::new(RecordingSink::default());
-    assert_ok!(alice.install_sink(sink.clone()));
+    let sink = RecordingSink::install(&alice);
 
     // (1) Core path — a real mutation followed by its idempotent Ok no-op: staging a fresh id
     // pushes a Core; re-staging the SAME id changes nothing and must neither bump nor push.
@@ -3171,8 +3167,7 @@ fn test_guard_first_rejection_neither_pushes_nor_bumps() {
 #[test]
 fn test_restore_fails_closed_on_stale_checkpoint() {
     let (alice, bob) = establish_full();
-    let sink = Arc::new(RecordingSink::default());
-    assert_ok!(alice.install_sink(sink.clone()));
+    let sink = RecordingSink::install(&alice);
     // The baseline checkpoint carries the pre-rekey PQ epochs.
     let stale_checkpoint = sink.latest(crate::BlobKind::Checkpoint);
     assert!(stale_checkpoint.is_some());
@@ -3199,8 +3194,7 @@ fn test_restore_fails_closed_on_stale_checkpoint() {
 #[test]
 fn test_staged_a5_survives_core_only_push_restore() {
     let (alice, bob) = establish_full();
-    let sink = Arc::new(RecordingSink::default());
-    assert_ok!(alice.install_sink(sink.clone()));
+    let sink = RecordingSink::install(&alice);
 
     // Rotate Alice (the non-turn-holder) and drain Bob's incidental A.4 — the turn passes to
     // Alice and her send-PQ leaf now lags. The discharge's apply pushes the last checkpoint.
@@ -3955,8 +3949,7 @@ fn test_a4_open_pushes_core_only_and_restores_from_it() {
 
     // Baseline checkpoint BEFORE the round exists, so the restore has to rebuild the round —
     // ephemeral included — from the Core alone.
-    let sink = Arc::new(RecordingSink::default());
-    assert_ok!(alice.install_sink(sink.clone()));
+    let sink = RecordingSink::install(&alice);
     let baseline = sink.kinds().len();
 
     assert_ok!(alice.prepare_to_encrypt(None));
@@ -4000,8 +3993,7 @@ fn test_a4_respond_pushes_core_only_and_restores_from_it() {
 
     // Baseline checkpoint, taken BEFORE the round opens — so the restore below is forced to
     // reconstruct everything the respond did from the `Core` alone.
-    let sink = Arc::new(RecordingSink::default());
-    assert_ok!(alice.install_sink(sink.clone()));
+    let sink = RecordingSink::install(&alice);
     let baseline = sink.kinds().len();
 
     let ek = open_ratchet(&bob, &alice);
@@ -5417,8 +5409,7 @@ fn test_parallel_bootstrap_welcome_before_establishment_is_retriable() {
     // and GUARD-FIRST: the recv-group guard rejects it before the persist choke point, so a
     // replayed early Welcome' cannot force a Checkpoint push per replay (the amplification
     // the guard block exists to prevent). The sink count proves it.
-    let sink = Arc::new(RecordingSink::default());
-    assert_ok!(alice_s.install_sink(sink.clone()));
+    let sink = RecordingSink::install(&alice_s);
     let persists_before = sink.kinds().len();
     assert!(alice_s.pq_bootstrap_bind(welcome_prime.clone()).is_err());
     assert!(alice_s.pq_bootstrap_bind(welcome_prime.clone()).is_err());
@@ -5543,9 +5534,8 @@ fn test_parallel_bootstrap_envelope_reseals_fresh_without_extra_checkpoint() {
     let bob_kp = bob_inv.combiner_key_package();
     let alice_s = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
 
-    let sink = Arc::new(RecordingSink::default());
-    // `install_sink` pushes exactly one baseline Checkpoint.
-    assert_ok!(alice_s.install_sink(sink.clone()));
+    // `enable_persistence` queues exactly one baseline Checkpoint.
+    let sink = RecordingSink::install(&alice_s);
     assert_eq!(sink.kinds(), vec![crate::BlobKind::Checkpoint]);
 
     // First emit REGISTERS the round → one more Checkpoint.
@@ -5910,8 +5900,7 @@ fn test_expected_creator_mismatch_rejects_and_persists_nothing() {
     let pending = assert_some!(paused.pending_establishment);
 
     // A sink on the initiator proves the rejected join persists nothing.
-    let sink = Arc::new(RecordingSink::default());
-    assert_ok!(d.alice.install_sink(sink.clone()));
+    let sink = RecordingSink::install(&d.alice);
     let baseline = sink.kinds().len();
 
     let wrong_creator = crate::test_utils::test_client_id();
@@ -6028,8 +6017,7 @@ fn test_pause_does_not_persist() {
     let envelope = crate::test_utils::install_mock_envelope(&d.bob);
     let frame = assert_some!(d.bob.pending_outbound());
 
-    let sink = Arc::new(RecordingSink::default());
-    assert_ok!(d.alice.install_sink(sink.clone()));
+    let sink = RecordingSink::install(&d.alice);
     let baseline = sink.kinds().len();
 
     // Pause: nothing joined, nothing pushed.
@@ -6456,8 +6444,7 @@ fn test_birth_captured_replier_restores_send_ready() {
 
     // The app's capture shape: a fresh sink's baseline checkpoint is the whole
     // capture; no classical mutation has pushed a core (`core: None`).
-    let sink = Arc::new(RecordingSink::default());
-    assert_ok!(live.install_sink(sink.clone()));
+    let sink = RecordingSink::install(&live);
     assert_eq!(sink.kinds(), vec![crate::BlobKind::Checkpoint]);
     assert!(sink.latest(crate::BlobKind::Core).is_none());
     let restored = assert_ok!(TwoMlsPqSession::restore(
@@ -6465,7 +6452,7 @@ fn test_birth_captured_replier_restores_send_ready() {
         sink.latest(crate::BlobKind::Checkpoint),
     ));
     drop(live);
-    assert_ok!(restored.install_sink(Arc::new(RecordingSink::default())));
+    assert_ok!(restored.enable_persistence());
 
     // Send-first from the restored object — twice (fresh envelopes each time).
     assert_ok!(restored.prepare_to_encrypt(None));
@@ -6728,8 +6715,7 @@ fn test_setters_regenerate_envelope_and_stamp_depends_on_seq() {
         bob_inv.combiner_key_package(),
         None
     ));
-    let sink = Arc::new(RecordingSink::default());
-    assert_ok!(alice_s.install_sink(sink.clone()));
+    assert_ok!(alice_s.enable_persistence());
 
     // Bare shape first: the return KP rides.
     assert_ok!(alice_s.set_initial_return_key_package(alice_kp));

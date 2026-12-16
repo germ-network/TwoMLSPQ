@@ -95,8 +95,8 @@ mod wire {
     /// The persisted form of a `TwoMlsPqInvitation`: the per-invitation mutation counter, the
     /// framed invitation blob (kept framed so the version/suite header stays where
     /// `CombinerInvitation::decode` expects it), the consumed-remote ids, the spawned-group
-    /// forward table, and the processed-welcome ledger. The live `sink` is not persisted — it
-    /// is plumbing supplied at each construction via `install_sink`.
+    /// forward table, and the processed-welcome ledger. The live `outbox` is not persisted — it
+    /// is plumbing re-enabled at each construction via `enable_persistence`.
     #[derive(MlsSize, MlsEncode, MlsDecode)]
     pub(super) struct InvitationArchive {
         /// Per-invitation monotonic mutation counter (see `InvitationInner::state_seq`),
