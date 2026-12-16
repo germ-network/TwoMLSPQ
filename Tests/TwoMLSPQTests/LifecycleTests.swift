@@ -40,7 +40,7 @@ struct LifecycleTests {
 
 		// Send group live at epoch 1 with a full PQ half; no recv group yet.
 		#expect(!localBase.isEstablished())
-		#expect(!localBase.hasReceiveGroup())
+		#expect(localBase.receiveGroupId() == nil)
 		#expect(!localBase.isFullyEstablished())
 		#expect(localBase.myPqTurn())
 		#expect(localBase.epochs() == ApqEpochs(pqEpoch: 1, classicalEpoch: 1))
@@ -78,7 +78,7 @@ struct LifecycleTests {
 		let remoteBase = remoteSession.base
 
 		#expect(remoteBase.isEstablished())
-		#expect(remoteBase.hasReceiveGroup())
+		#expect(remoteBase.receiveGroupId() != nil)
 		// The send-group PQ half is deferred (A.3): established, but not fully.
 		#expect(!remoteBase.isFullyEstablished())
 		#expect(!remoteBase.myPqTurn())

@@ -414,29 +414,7 @@ fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
 
 
 // Public interface members begin here.
-// Magic number for the Rust proxy to call using the same mechanism as every other method,
-// to free the callback once it's dropped by Rust.
-private let IDX_CALLBACK_FREE: Int32 = 0
-// Callback return codes
-private let UNIFFI_CALLBACK_SUCCESS: Int32 = 0
-private let UNIFFI_CALLBACK_ERROR: Int32 = 1
-private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterUInt8: FfiConverterPrimitive {
-    typealias FfiType = UInt8
-    typealias SwiftType = UInt8
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt8 {
-        return try lift(readInt(&buf))
-    }
-
-    public static func write(_ value: UInt8, into buf: inout [UInt8]) {
-        writeInt(&buf, lower(value))
-    }
-}
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
@@ -578,288 +556,10 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
 
 
 /**
- * Foreign-implemented persistence hook: the object PUSHES its new state after every
- * state-advancing mutation, inverting the old pull-`archive()` model (which was a move, not a
- * copy — misusing it re-armed AEAD nonce reuse). Pass one per object at construction (or
- * `None` to opt out, e.g. in tests).
- *
- * Contract on the implementer:
- * - `persist` is called OUTSIDE the object lock, on the calling Rust thread. It MUST be
- * enqueue-only and non-blocking, and MUST NOT synchronously re-enter this library.
- * - Exactly one blob per call. Atomically upsert the slot named by `kind` (write-temp-rename,
- * or a DB row) — a single-object write, never a multi-object one.
- * - Persists can arrive out of order; keep the newest `seq` per `kind`.
- * - `archive` is PLAINTEXT SECRET MATERIAL (signing keys, epoch secrets, KEM material) — seal
- * it before writing (the key belongs in the platform keystore).
- *
- * Driving the object: mutate each session/invitation SEQUENTIALLY — one state-advancing FFI
- * call at a time per object. The seq/blob-kind model assumes this. Concurrent mutation of one
- * object can interleave pushes; the worst case a lost or out-of-order checkpoint across a crash
- * then restores fail-closed (`ArchiveInvalid`), never a stale-PQ splice — an availability loss,
- * not a safety one.
- *
- * Transmission stays the app's concern: outbound frames carry `depends_on_seq`, and the app
- * waits until it has durably persisted that `seq` before transmitting frames that publish
- * stored-private-key material. "Durably persisted seq N" means CONTIGUOUSLY up to N — persist
- * blobs in `seq` order so a durable `Core` at seq N implies the earlier `Checkpoint` bearing the
- * PQ keys is durable too.
- */
-public protocol ArchiveSink: AnyObject, Sendable {
-    
-    func persist(seq: UInt64, kind: BlobKind, archive: Data) 
-    
-}
-/**
- * Foreign-implemented persistence hook: the object PUSHES its new state after every
- * state-advancing mutation, inverting the old pull-`archive()` model (which was a move, not a
- * copy — misusing it re-armed AEAD nonce reuse). Pass one per object at construction (or
- * `None` to opt out, e.g. in tests).
- *
- * Contract on the implementer:
- * - `persist` is called OUTSIDE the object lock, on the calling Rust thread. It MUST be
- * enqueue-only and non-blocking, and MUST NOT synchronously re-enter this library.
- * - Exactly one blob per call. Atomically upsert the slot named by `kind` (write-temp-rename,
- * or a DB row) — a single-object write, never a multi-object one.
- * - Persists can arrive out of order; keep the newest `seq` per `kind`.
- * - `archive` is PLAINTEXT SECRET MATERIAL (signing keys, epoch secrets, KEM material) — seal
- * it before writing (the key belongs in the platform keystore).
- *
- * Driving the object: mutate each session/invitation SEQUENTIALLY — one state-advancing FFI
- * call at a time per object. The seq/blob-kind model assumes this. Concurrent mutation of one
- * object can interleave pushes; the worst case a lost or out-of-order checkpoint across a crash
- * then restores fail-closed (`ArchiveInvalid`), never a stale-PQ splice — an availability loss,
- * not a safety one.
- *
- * Transmission stays the app's concern: outbound frames carry `depends_on_seq`, and the app
- * waits until it has durably persisted that `seq` before transmitting frames that publish
- * stored-private-key material. "Durably persisted seq N" means CONTIGUOUSLY up to N — persist
- * blobs in `seq` order so a durable `Core` at seq N implies the earlier `Checkpoint` bearing the
- * PQ keys is durable too.
- */
-open class ArchiveSinkImpl: ArchiveSink, @unchecked Sendable {
-    fileprivate let handle: UInt64
-
-    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public struct NoHandle {
-        public init() {}
-    }
-
-    // TODO: We'd like this to be `private` but for Swifty reasons,
-    // we can't implement `FfiConverter` without making this `required` and we can't
-    // make it `required` without making it `public`.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    required public init(unsafeFromHandle handle: UInt64) {
-        self.handle = handle
-    }
-
-    // This constructor can be used to instantiate a fake object.
-    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
-    //
-    // - Warning:
-    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public init(noHandle: NoHandle) {
-        self.handle = 0
-    }
-
-#if swift(>=5.8)
-    @_documentation(visibility: private)
-#endif
-    public func uniffiCloneHandle() -> UInt64 {
-        return try! rustCall { uniffi_two_mls_pq_fn_clone_archivesink(self.handle, $0) }
-    }
-    // No primary constructor declared for this class.
-
-    deinit {
-        if handle == 0 {
-            // Mock objects have handle=0 don't try to free them
-            return
-        }
-
-        try! rustCall { uniffi_two_mls_pq_fn_free_archivesink(handle, $0) }
-    }
-
-    
-
-    
-open func persist(seq: UInt64, kind: BlobKind, archive: Data)  {try! rustCall() {
-    uniffi_two_mls_pq_fn_method_archivesink_persist(
-            self.uniffiCloneHandle(),
-        FfiConverterUInt64.lower(seq),
-        FfiConverterTypeBlobKind_lower(kind),
-        FfiConverterData.lower(archive),$0
-    )
-}
-}
-    
-
-    
-}
-
-
-
-// Put the implementation in a struct so we don't pollute the top-level namespace
-fileprivate struct UniffiCallbackInterfaceArchiveSink {
-
-    // Create the VTable using a series of closures.
-    // Swift automatically converts these into C callback functions.
-    //
-    // Store the vtable directly.
-    static let vtable: UniffiVTableCallbackInterfaceArchiveSink = UniffiVTableCallbackInterfaceArchiveSink(
-        uniffiFree: { (uniffiHandle: UInt64) -> () in
-            do {
-                try FfiConverterTypeArchiveSink.handleMap.remove(handle: uniffiHandle)
-            } catch {
-                print("Uniffi callback interface ArchiveSink: handle missing in uniffiFree")
-            }
-        },
-        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
-            do {
-                return try FfiConverterTypeArchiveSink.handleMap.clone(handle: uniffiHandle)
-            } catch {
-                fatalError("Uniffi callback interface ArchiveSink: handle missing in uniffiClone")
-            }
-        },
-        persist: { (
-            uniffiHandle: UInt64,
-            seq: UInt64,
-            kind: RustBuffer,
-            archive: RustBuffer,
-            uniffiOutReturn: UnsafeMutableRawPointer,
-            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
-        ) in
-            let makeCall = {
-                () throws -> () in
-                guard let uniffiObj = try? FfiConverterTypeArchiveSink.handleMap.get(handle: uniffiHandle) else {
-                    throw UniffiInternalError.unexpectedStaleHandle
-                }
-                return uniffiObj.persist(
-                     seq: try FfiConverterUInt64.lift(seq),
-                     kind: try FfiConverterTypeBlobKind_lift(kind),
-                     archive: try FfiConverterData.lift(archive)
-                )
-            }
-
-            
-            let writeReturn = { () }
-            uniffiTraitInterfaceCall(
-                callStatus: uniffiCallStatus,
-                makeCall: makeCall,
-                writeReturn: writeReturn
-            )
-        }
-    )
-
-    // Rust stores this pointer for future callback invocations, so it must live
-    // for the process lifetime (not just for the init function call).
-    //
-    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
-    // This is safe because the pointee is initialized once during static init
-    // and never mutated by either side of the FFI.  Its fields are C function pointers.
-    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceArchiveSink> = {
-        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceArchiveSink>.allocate(capacity: 1)
-        ptr.initialize(to: vtable)
-        return UnsafePointer(ptr)
-    }()
-}
-
-private func uniffiCallbackInitArchiveSink() {
-    uniffi_two_mls_pq_fn_init_callback_vtable_archivesink(UniffiCallbackInterfaceArchiveSink.vtablePtr)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeArchiveSink: FfiConverter {
-    fileprivate static let handleMap = UniffiHandleMap<ArchiveSink>()
-
-    typealias FfiType = UInt64
-    typealias SwiftType = ArchiveSink
-
-    public static func lift(_ handle: UInt64) throws -> ArchiveSink {
-        if ((handle & 1) == 0) {
-            // Rust-generated handle, construct a new class that uses the handle to implement the
-            // interface
-            return ArchiveSinkImpl(unsafeFromHandle: handle)
-        } else {
-            // Swift-generated handle, get the object from the handle map
-            return try handleMap.remove(handle: handle)
-        }
-    }
-
-    public static func lower(_ value: ArchiveSink) -> UInt64 {
-         if let rustImpl = value as? ArchiveSinkImpl {
-             // Rust-implemented object.  Clone the handle and return it
-            return rustImpl.uniffiCloneHandle()
-         } else {
-            // Swift object, generate a new vtable handle and return that.
-            return handleMap.insert(obj: value)
-         }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ArchiveSink {
-        let handle: UInt64 = try readInt(&buf)
-        return try lift(handle)
-    }
-
-    public static func write(_ value: ArchiveSink, into buf: inout [UInt8]) {
-        writeInt(&buf, lower(value))
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeArchiveSink_lift(_ handle: UInt64) throws -> ArchiveSink {
-    return try FfiConverterTypeArchiveSink.lift(handle)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeArchiveSink_lower(_ value: ArchiveSink) -> UInt64 {
-    return FfiConverterTypeArchiveSink.lower(value)
-}
-
-
-
-
-
-
-/**
  * MLS cipher suite identified by its IANA-registered u16 value (RFC 9420 §17.1).
  * Private-range values (0xF000–0xFFFF) are used for suites pending IANA assignment.
  */
 public protocol MlsCipherSuiteProtocol: AnyObject, Sendable {
-    
-    /**
-     * True if this suite is the classical component of the declared Combiner pair
-     * (`TwoMlsSuite::CURRENT.pair().classical` — 0x0003 today). When a key package with
-     * this suite is paired with the declared PQ key package, both belong to TwoMLS as a
-     * `CombinerKeyPackage` — do not route the classical half to mls-rs-uniffi-ios
-     * independently.
-     */
-    func isCombinerClassical()  -> Bool
-    
-    /**
-     * True if this suite is the post-quantum component of the declared Combiner pair
-     * (`TwoMlsSuite::CURRENT.pair().pq` — ML-KEM-768 today), the PQ half TwoMLS handles.
-     * Use `is_combiner_classical` to identify the classical half before routing — do not
-     * route a Combiner classical KP to mls-rs-uniffi-ios. Reads the declared suite, not a
-     * local constant, so these routing predicates track a future suite variant.
-     *
-     * (Renamed from `is_supported` in binding contract v4: the name always meant "is the PQ
-     * combiner suite", not "is a supported suite".)
-     */
-    func isCombinerPq()  -> Bool
     
     /**
      * The raw IANA-registered (or private-range) u16 value.
@@ -934,26 +634,6 @@ public convenience init(value: UInt16) {
 
     
     /**
-     * MLS_128_ML_KEM_768_AES128GCM_SHA256_Ed25519 (0xFDEA, FIPS 203)
-     */
-public static func mlKem768() -> MlsCipherSuite  {
-    return try!  FfiConverterTypeMlsCipherSuite_lift(try! rustCall() {
-    uniffi_two_mls_pq_fn_constructor_mlsciphersuite_ml_kem_768($0
-    )
-})
-}
-    
-    /**
-     * MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519 (0x0001)
-     */
-public static func x25519Aes128() -> MlsCipherSuite  {
-    return try!  FfiConverterTypeMlsCipherSuite_lift(try! rustCall() {
-    uniffi_two_mls_pq_fn_constructor_mlsciphersuite_x25519_aes128($0
-    )
-})
-}
-    
-    /**
      * MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519 (0x0003)
      */
 public static func x25519Chacha() -> MlsCipherSuite  {
@@ -964,39 +644,6 @@ public static func x25519Chacha() -> MlsCipherSuite  {
 }
     
 
-    
-    /**
-     * True if this suite is the classical component of the declared Combiner pair
-     * (`TwoMlsSuite::CURRENT.pair().classical` — 0x0003 today). When a key package with
-     * this suite is paired with the declared PQ key package, both belong to TwoMLS as a
-     * `CombinerKeyPackage` — do not route the classical half to mls-rs-uniffi-ios
-     * independently.
-     */
-open func isCombinerClassical() -> Bool  {
-    return try!  FfiConverterBool.lift(try! rustCall() {
-    uniffi_two_mls_pq_fn_method_mlsciphersuite_is_combiner_classical(
-            self.uniffiCloneHandle(),$0
-    )
-})
-}
-    
-    /**
-     * True if this suite is the post-quantum component of the declared Combiner pair
-     * (`TwoMlsSuite::CURRENT.pair().pq` — ML-KEM-768 today), the PQ half TwoMLS handles.
-     * Use `is_combiner_classical` to identify the classical half before routing — do not
-     * route a Combiner classical KP to mls-rs-uniffi-ios. Reads the declared suite, not a
-     * local constant, so these routing predicates track a future suite variant.
-     *
-     * (Renamed from `is_supported` in binding contract v4: the name always meant "is the PQ
-     * combiner suite", not "is a supported suite".)
-     */
-open func isCombinerPq() -> Bool  {
-    return try!  FfiConverterBool.lift(try! rustCall() {
-    uniffi_two_mls_pq_fn_method_mlsciphersuite_is_combiner_pq(
-            self.uniffiCloneHandle(),$0
-    )
-})
-}
     
     /**
      * The raw IANA-registered (or private-range) u16 value.
@@ -1090,6 +737,16 @@ public protocol TwoMlsPqInvitationProtocol: AnyObject, Sendable {
     func combinerKeyPackage()  -> CombinerKeyPackage
     
     /**
+     * Start queueing a blob after every state-advancing mutation (see
+     * [`crate::PersistedBlob`]), and immediately queue a baseline `Checkpoint` at the current
+     * `state_seq`. Call once, right after construction and before use — mutations made before
+     * enabling are not queued (a fresh invitation has none; a restored one re-baselines here).
+     * Enabling does not itself advance `state_seq`. The invitation is monolithic (no ML-KEM
+     * ratchet trees to split off), so it only ever queues `Checkpoint`.
+     */
+    func enablePersistence() throws 
+    
+    /**
      * Resolve an initial frame's spawn token against the forward table: `Some` names
      * the receive group (classical, message-half id) of the session this invitation
      * already spawned from an identical frame (route the payload there — see
@@ -1112,17 +769,6 @@ public protocol TwoMlsPqInvitationProtocol: AnyObject, Sendable {
     func hpkeOpen(kemOutput: Data, ciphertext: Data, info: Data?, aad: Data?) throws  -> Data
     
     /**
-     * Attach the persistence hook (see [`crate::ArchiveSink`]) this invitation pushes to
-     * after every state-advancing mutation, and immediately push a baseline `Checkpoint` at
-     * the current `state_seq` so the sink starts from a complete snapshot. Call once, right
-     * after construction and before use — mutations made before installing are not pushed (a
-     * fresh invitation has none; a restored one re-baselines here). Installing does not
-     * itself advance `state_seq`. The invitation is monolithic (no ML-KEM ratchet trees to
-     * split off), so it only ever pushes `Checkpoint`.
-     */
-    func installSink(sink: ArchiveSink) throws 
-    
-    /**
      * Export this invitation as the migration payload for the twomlspq-swift mint path
      * (GER-2372 R2): everything `InvitationMigration.mintArchive` needs — the signing
      * identity and both halves' key-package material, plus the persisted routing tables.
@@ -1130,7 +776,7 @@ public protocol TwoMlsPqInvitationProtocol: AnyObject, Sendable {
      * material is gone); the caller then mints an `identity: nil` archive.
      *
      * Emits PLAINTEXT SECRET material (signing keys, HPKE secret keys) — the caller seals:
-     * this inherits the `ArchiveSink` contract, where the host is responsible for
+     * this inherits the `PersistedBlob` contract, where the host is responsible for
      * encrypting any persisted form. The signature PUBLIC keys are derived here from the
      * stored secrets so the payload is byte-complete for the mint's cross-checks.
      *
@@ -1166,16 +812,6 @@ public protocol TwoMlsPqInvitationProtocol: AnyObject, Sendable {
      * section when present, else the `welcome` section (see `decode_initial_plaintext`).
      */
     func openInitial(blob: Data) throws  -> OpenedInitial
-    
-    /**
-     * Resolve a welcome against the processed-welcome ledger: `Some` names the receive
-     * group (classical, message-half id) of the session this invitation already spawned
-     * from these exact welcome bytes — a re-delivery, to be routed to the owning session
-     * rather than passed to `receive` (which would reject it as `DuplicateWelcome`).
-     * `None` means the welcome is fresh. The content-keyed counterpart of
-     * `forward_group_id`: this one needs no host token convention, only the bytes.
-     */
-    func processedWelcomeGroupId(welcome: Data)  -> MlsGroupId?
     
     /**
      * Receive a remote initiator's APQWelcome and establish the session using this
@@ -1237,6 +873,12 @@ public protocol TwoMlsPqInvitationProtocol: AnyObject, Sendable {
      * which stamps each pushed blob and feeds the app's `depends_on_seq` transmit gate.
      */
     func stateSeq()  -> UInt64
+    
+    /**
+     * Drain the blobs queued since the last call, in `seq` order. Call after every
+     * state-advancing call. Empty while persistence is disabled.
+     */
+    func takePersisted()  -> [PersistedBlob]
     
 }
 open class TwoMlsPqInvitation: TwoMlsPqInvitationProtocol, @unchecked Sendable {
@@ -1354,6 +996,21 @@ open func combinerKeyPackage() -> CombinerKeyPackage  {
 }
     
     /**
+     * Start queueing a blob after every state-advancing mutation (see
+     * [`crate::PersistedBlob`]), and immediately queue a baseline `Checkpoint` at the current
+     * `state_seq`. Call once, right after construction and before use — mutations made before
+     * enabling are not queued (a fresh invitation has none; a restored one re-baselines here).
+     * Enabling does not itself advance `state_seq`. The invitation is monolithic (no ML-KEM
+     * ratchet trees to split off), so it only ever queues `Checkpoint`.
+     */
+open func enablePersistence()throws   {try rustCallWithError(FfiConverterTypeTwoMlsPqError_lift) {
+    uniffi_two_mls_pq_fn_method_twomlspqinvitation_enable_persistence(
+            self.uniffiCloneHandle(),$0
+    )
+}
+}
+    
+    /**
      * Resolve an initial frame's spawn token against the forward table: `Some` names
      * the receive group (classical, message-half id) of the session this invitation
      * already spawned from an identical frame (route the payload there — see
@@ -1393,23 +1050,6 @@ open func hpkeOpen(kemOutput: Data, ciphertext: Data, info: Data?, aad: Data?)th
 }
     
     /**
-     * Attach the persistence hook (see [`crate::ArchiveSink`]) this invitation pushes to
-     * after every state-advancing mutation, and immediately push a baseline `Checkpoint` at
-     * the current `state_seq` so the sink starts from a complete snapshot. Call once, right
-     * after construction and before use — mutations made before installing are not pushed (a
-     * fresh invitation has none; a restored one re-baselines here). Installing does not
-     * itself advance `state_seq`. The invitation is monolithic (no ML-KEM ratchet trees to
-     * split off), so it only ever pushes `Checkpoint`.
-     */
-open func installSink(sink: ArchiveSink)throws   {try rustCallWithError(FfiConverterTypeTwoMlsPqError_lift) {
-    uniffi_two_mls_pq_fn_method_twomlspqinvitation_install_sink(
-            self.uniffiCloneHandle(),
-        FfiConverterTypeArchiveSink_lower(sink),$0
-    )
-}
-}
-    
-    /**
      * Export this invitation as the migration payload for the twomlspq-swift mint path
      * (GER-2372 R2): everything `InvitationMigration.mintArchive` needs — the signing
      * identity and both halves' key-package material, plus the persisted routing tables.
@@ -1417,7 +1057,7 @@ open func installSink(sink: ArchiveSink)throws   {try rustCallWithError(FfiConve
      * material is gone); the caller then mints an `identity: nil` archive.
      *
      * Emits PLAINTEXT SECRET material (signing keys, HPKE secret keys) — the caller seals:
-     * this inherits the `ArchiveSink` contract, where the host is responsible for
+     * this inherits the `PersistedBlob` contract, where the host is responsible for
      * encrypting any persisted form. The signature PUBLIC keys are derived here from the
      * stored secrets so the payload is byte-complete for the mint's cross-checks.
      *
@@ -1463,23 +1103,6 @@ open func openInitial(blob: Data)throws  -> OpenedInitial  {
     uniffi_two_mls_pq_fn_method_twomlspqinvitation_open_initial(
             self.uniffiCloneHandle(),
         FfiConverterData.lower(blob),$0
-    )
-})
-}
-    
-    /**
-     * Resolve a welcome against the processed-welcome ledger: `Some` names the receive
-     * group (classical, message-half id) of the session this invitation already spawned
-     * from these exact welcome bytes — a re-delivery, to be routed to the owning session
-     * rather than passed to `receive` (which would reject it as `DuplicateWelcome`).
-     * `None` means the welcome is fresh. The content-keyed counterpart of
-     * `forward_group_id`: this one needs no host token convention, only the bytes.
-     */
-open func processedWelcomeGroupId(welcome: Data) -> MlsGroupId?  {
-    return try!  FfiConverterOptionTypeMlsGroupId.lift(try! rustCall() {
-    uniffi_two_mls_pq_fn_method_twomlspqinvitation_processed_welcome_group_id(
-            self.uniffiCloneHandle(),
-        FfiConverterData.lower(welcome),$0
     )
 })
 }
@@ -1564,6 +1187,18 @@ open func stateSeq() -> UInt64  {
 })
 }
     
+    /**
+     * Drain the blobs queued since the last call, in `seq` order. Call after every
+     * state-advancing call. Empty while persistence is disabled.
+     */
+open func takePersisted() -> [PersistedBlob]  {
+    return try!  FfiConverterSequenceTypePersistedBlob.lift(try! rustCall() {
+    uniffi_two_mls_pq_fn_method_twomlspqinvitation_take_persisted(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
 
     
 }
@@ -1635,12 +1270,6 @@ public protocol TwoMlsPqPrincipalProtocol: AnyObject, Sendable {
      * The ClientId (opaque identity bytes) for this principal.
      */
     func clientId()  -> ClientId
-    
-    /**
-     * Generate a paired classical (0x0003) + PQ (0xFDEA) key package bundle
-     * for use in the APQ/Combiner construction.
-     */
-    func generateCombinerKeyPackage() throws  -> CombinerKeyPackage
     
     /**
      * Generate a combiner key package and capture it, with the signing identity, into a
@@ -1750,18 +1379,6 @@ public convenience init(clientId: Data)throws  {
 open func clientId() -> ClientId  {
     return try!  FfiConverterTypeClientId_lift(try! rustCall() {
     uniffi_two_mls_pq_fn_method_twomlspqprincipal_client_id(
-            self.uniffiCloneHandle(),$0
-    )
-})
-}
-    
-    /**
-     * Generate a paired classical (0x0003) + PQ (0xFDEA) key package bundle
-     * for use in the APQ/Combiner construction.
-     */
-open func generateCombinerKeyPackage()throws  -> CombinerKeyPackage  {
-    return try  FfiConverterTypeCombinerKeyPackage_lift(try rustCallWithError(FfiConverterTypeTwoMlsPqError_lift) {
-    uniffi_two_mls_pq_fn_method_twomlspqprincipal_generate_combiner_key_package(
             self.uniffiCloneHandle(),$0
     )
 })
@@ -1887,12 +1504,21 @@ public protocol TwoMlsPqSessionProtocol: AnyObject, Sendable {
     func bootstrapKpCommitment()  -> Data?
     
     /**
+     * Start queueing a blob after every state-advancing mutation (see
+     * [`crate::PersistedBlob`]), and immediately queue a baseline `Checkpoint` at the current
+     * `state_seq` so the host starts from a complete snapshot. Call once, right after
+     * construction or restore and before using the session — mutations made before enabling
+     * are not queued (a fresh session has none; a restored one re-baselines here). Enabling
+     * does not itself advance `state_seq`. Once-only: a second call returns
+     * `SinkAlreadyInstalled`.
+     */
+    func enablePersistence() throws 
+    
+    /**
      * The send group's APQ epoch pair (PQ side-band, classical message group).
      * Zeros until the corresponding group exists.
      */
     func epochs()  -> ApqEpochs
-    
-    func hasReceiveGroup()  -> Bool
     
     /**
      * The plaintext birth `APQWelcome_A` (the message-frame staple form, first byte
@@ -1929,17 +1555,6 @@ public protocol TwoMlsPqSessionProtocol: AnyObject, Sendable {
      * carrying it.
      */
     func installEstablishmentEnvelope(envelope: Data) throws 
-    
-    /**
-     * Attach the persistence hook (see [`crate::ArchiveSink`]) this session pushes to after
-     * every state-advancing mutation, and immediately push a baseline `Checkpoint` at the
-     * current `state_seq` so the sink starts from a complete snapshot. Call once, right after
-     * construction or restore and before using the session — mutations made before installing
-     * are not pushed (a fresh session has none; a restored one re-baselines here). Installing
-     * does not itself advance `state_seq`. Once-only: a second call returns
-     * `SinkAlreadyInstalled` rather than silently orphaning the first sink.
-     */
-    func installSink(sink: ArchiveSink) throws 
     
     func isEstablished()  -> Bool
     
@@ -2010,7 +1625,7 @@ public protocol TwoMlsPqSessionProtocol: AnyObject, Sendable {
      * Declare the side-band frame-sizing intent (Feature B). `Some(n)` asks the session to grow
      * each side-band frame up to the co-stapled message's size, capped at the push-payload budget
      * `n` bytes, so the two co-stapled payloads become size-indistinguishable to an on-path
-     * observer; `None` (the default) sends frames at their natural size. Like `install_sink`,
+     * observer; `None` (the default) sends frames at their natural size. Like `enable_persistence`,
      * this is live plumbing outside the archive — set it right after restore, before use.
      */
     func setPadTarget(target: UInt64?) 
@@ -2025,6 +1640,12 @@ public protocol TwoMlsPqSessionProtocol: AnyObject, Sendable {
      * before transmitting).
      */
     func stateSeq()  -> UInt64
+    
+    /**
+     * Drain the blobs queued since the last call, in `seq` order. Call after every
+     * state-advancing call (an erroring one included). Empty while persistence is disabled.
+     */
+    func takePersisted()  -> [PersistedBlob]
     
     func theirPrincipalState()  -> PrincipalState
     
@@ -2228,7 +1849,7 @@ public protocol TwoMlsPqSessionProtocol: AnyObject, Sendable {
      * what still refuses.
      *
      * Emits plaintext secret material — the caller seals (the
-     * `ArchiveSink` contract). PQ secrets use the CryptoKit 96-byte
+     * `PersistedBlob` contract). PQ secrets use the CryptoKit 96-byte
      * representation; under `awslc` the length guards fail as
      * `ArchiveInvalid`.
      */
@@ -2534,44 +2155,6 @@ open class TwoMlsPqSession: TwoMlsPqSessionProtocol, @unchecked Sendable {
 
     
     /**
-     * Join a session from an APQWelcome produced by the remote `initiate`.
-     * Retrieve this party's return Welcome via `pending_outbound`.
-     *
-     * `client` must be dedicated to the acceptor role: `accept` clears its key-package store
-     * once the join has consumed the invitation key package (so nothing migrates into the
-     * session archive). Do NOT reuse one `TwoMlsPqPrincipal` for both `initiate` and a direct
-     * `accept` — `initiate` retains its return-group key package in that same store (for the
-     * peer's return welcome), and this clear would drop it. (The pre-committed A.3 bootstrap
-     * KP is immune: its secret is SESSION-owned, held out of the store precisely so no store
-     * lifecycle — this purge, or a Phase 8 client swap — can strand the committed round.)
-     * The normal entry point, `TwoMlsPqInvitation::receive`, always builds a fresh
-     * invitation-derived client, so this only concerns direct callers of `accept`.
-     *
-     * `expected_app_binding` is the app-state binding this welcome must carry (see
-     * `TwoMlsPqInvitation::receive`, which documents the semantics): `Some` requires the
-     * joined group's `AppBinding` to be byte-equal, `None` requires it to carry none —
-     * any other combination is `AppBindingMismatch`, raised before this client's
-     * key-package store is cleared.
-     *
-     * `their_classical_key_package` is the initiator's CLASSICAL return key package (a
-     * bare MLS KeyPackage message — §A.1: the return group starts classical-only), and
-     * `bootstrap_kp_commitment` is `H(initiator's PQ keyPackage)` from the SIGNED
-     * establishment payload — the A.3 bootstrap KP′ must hash to it before BSG-PQ is
-     * built around it (see `pq_bootstrap_respond`).
-     */
-public static func accept(client: TwoMlsPqPrincipal, welcome: Data, theirClassicalKeyPackage: Data, bootstrapKpCommitment: Data, expectedAppBinding: Data?)throws  -> TwoMlsPqSession  {
-    return try  FfiConverterTypeTwoMlsPqSession_lift(try rustCallWithError(FfiConverterTypeTwoMlsPqError_lift) {
-    uniffi_two_mls_pq_fn_constructor_twomlspqsession_accept(
-        FfiConverterTypeTwoMlsPqPrincipal_lower(client),
-        FfiConverterData.lower(welcome),
-        FfiConverterData.lower(theirClassicalKeyPackage),
-        FfiConverterData.lower(bootstrapKpCommitment),
-        FfiConverterOptionData.lower(expectedAppBinding),$0
-    )
-})
-}
-    
-    /**
      * Create a session as the initiating party targeting `their_key_package`.
      *
      * The first frame — and every pre-establishment `encrypt` after it — is a §A.1
@@ -2611,7 +2194,7 @@ public static func initiate(client: TwoMlsPqPrincipal, theirKeyPackage: Combiner
 }
     
     /**
-     * Restore from the two pushed blobs (`ArchiveSink`): the last `core` and the last full
+     * Restore from the two pushed blobs (`PersistedBlob`): the last `core` and the last full
      * `checkpoint`. Reconciles in one place — the PQ ratchet trees always come from the
      * `checkpoint`; identity/classical/meta from whichever of the two has the higher
      * `state_seq` (a `core` written after a checkpoint is always consistent with it, since
@@ -2674,20 +2257,28 @@ open func bootstrapKpCommitment() -> Data?  {
 }
     
     /**
+     * Start queueing a blob after every state-advancing mutation (see
+     * [`crate::PersistedBlob`]), and immediately queue a baseline `Checkpoint` at the current
+     * `state_seq` so the host starts from a complete snapshot. Call once, right after
+     * construction or restore and before using the session — mutations made before enabling
+     * are not queued (a fresh session has none; a restored one re-baselines here). Enabling
+     * does not itself advance `state_seq`. Once-only: a second call returns
+     * `SinkAlreadyInstalled`.
+     */
+open func enablePersistence()throws   {try rustCallWithError(FfiConverterTypeTwoMlsPqError_lift) {
+    uniffi_two_mls_pq_fn_method_twomlspqsession_enable_persistence(
+            self.uniffiCloneHandle(),$0
+    )
+}
+}
+    
+    /**
      * The send group's APQ epoch pair (PQ side-band, classical message group).
      * Zeros until the corresponding group exists.
      */
 open func epochs() -> ApqEpochs  {
     return try!  FfiConverterTypeApqEpochs_lift(try! rustCall() {
     uniffi_two_mls_pq_fn_method_twomlspqsession_epochs(
-            self.uniffiCloneHandle(),$0
-    )
-})
-}
-    
-open func hasReceiveGroup() -> Bool  {
-    return try!  FfiConverterBool.lift(try! rustCall() {
-    uniffi_two_mls_pq_fn_method_twomlspqsession_has_receive_group(
             self.uniffiCloneHandle(),$0
     )
 })
@@ -2737,23 +2328,6 @@ open func installEstablishmentEnvelope(envelope: Data)throws   {try rustCallWith
     uniffi_two_mls_pq_fn_method_twomlspqsession_install_establishment_envelope(
             self.uniffiCloneHandle(),
         FfiConverterData.lower(envelope),$0
-    )
-}
-}
-    
-    /**
-     * Attach the persistence hook (see [`crate::ArchiveSink`]) this session pushes to after
-     * every state-advancing mutation, and immediately push a baseline `Checkpoint` at the
-     * current `state_seq` so the sink starts from a complete snapshot. Call once, right after
-     * construction or restore and before using the session — mutations made before installing
-     * are not pushed (a fresh session has none; a restored one re-baselines here). Installing
-     * does not itself advance `state_seq`. Once-only: a second call returns
-     * `SinkAlreadyInstalled` rather than silently orphaning the first sink.
-     */
-open func installSink(sink: ArchiveSink)throws   {try rustCallWithError(FfiConverterTypeTwoMlsPqError_lift) {
-    uniffi_two_mls_pq_fn_method_twomlspqsession_install_sink(
-            self.uniffiCloneHandle(),
-        FfiConverterTypeArchiveSink_lower(sink),$0
     )
 }
 }
@@ -2875,7 +2449,7 @@ open func setInitialReturnKeyPackage(keyPackage: Data)throws   {try rustCallWith
      * Declare the side-band frame-sizing intent (Feature B). `Some(n)` asks the session to grow
      * each side-band frame up to the co-stapled message's size, capped at the push-payload budget
      * `n` bytes, so the two co-stapled payloads become size-indistinguishable to an on-path
-     * observer; `None` (the default) sends frames at their natural size. Like `install_sink`,
+     * observer; `None` (the default) sends frames at their natural size. Like `enable_persistence`,
      * this is live plumbing outside the archive — set it right after restore, before use.
      */
 open func setPadTarget(target: UInt64?)  {try! rustCall() {
@@ -2898,6 +2472,18 @@ open func setPadTarget(target: UInt64?)  {try! rustCall() {
 open func stateSeq() -> UInt64  {
     return try!  FfiConverterUInt64.lift(try! rustCall() {
     uniffi_two_mls_pq_fn_method_twomlspqsession_state_seq(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
+     * Drain the blobs queued since the last call, in `seq` order. Call after every
+     * state-advancing call (an erroring one included). Empty while persistence is disabled.
+     */
+open func takePersisted() -> [PersistedBlob]  {
+    return try!  FfiConverterSequenceTypePersistedBlob.lift(try! rustCall() {
+    uniffi_two_mls_pq_fn_method_twomlspqsession_take_persisted(
             self.uniffiCloneHandle(),$0
     )
 })
@@ -3201,7 +2787,7 @@ open func shouldListenOn()throws  -> ListenChannels  {
      * what still refuses.
      *
      * Emits plaintext secret material — the caller seals (the
-     * `ArchiveSink` contract). PQ secrets use the CryptoKit 96-byte
+     * `PersistedBlob` contract). PQ secrets use the CryptoKit 96-byte
      * representation; under `awslc` the length guards fail as
      * `ArchiveInvalid`.
      */
@@ -3645,7 +3231,7 @@ public func FfiConverterTypeApqEpochs_lower(_ value: ApqEpochs) -> RustBuffer {
 
 
 /**
- * Opaque serialised state as pushed to an [`ArchiveSink`]. Sessions restore from the
+ * Opaque serialised state, as queued in a [`PersistedBlob`]. Sessions restore from the
  * two newest slots via `TwoMlsPqSession.restore(core:checkpoint:)`; invitations from
  * their monolithic checkpoint via `TwoMlsPqInvitation.restore(archive:)`.
  */
@@ -4016,7 +3602,7 @@ public struct EncryptResult: Equatable, Hashable {
      * staples a fresh commit), the app should wait until it has durably persisted this seq
      * before transmitting — otherwise a crash-restore could rewind past keys the peer will
      * rely on. A routine app message re-staples an already-persisted commit, so its
-     * `depends_on_seq` is already durable and imposes no wait. See `ArchiveSink`.
+     * `depends_on_seq` is already durable and imposes no wait. See `PersistedBlob`.
      *
      * Boundary of the durability gate: only frames that publish key material are gated. A
      * routine app frame advances the sender ratchet but is NOT gated on that advance being
@@ -4036,7 +3622,7 @@ public struct EncryptResult: Equatable, Hashable {
          * staples a fresh commit), the app should wait until it has durably persisted this seq
          * before transmitting — otherwise a crash-restore could rewind past keys the peer will
          * rely on. A routine app message re-staples an already-persisted commit, so its
-         * `depends_on_seq` is already durable and imposes no wait. See `ArchiveSink`.
+         * `depends_on_seq` is already durable and imposes no wait. See `PersistedBlob`.
          *
          * Boundary of the durability gate: only frames that publish key material are gated. A
          * routine app frame advances the sender ratchet but is NOT gated on that advance being
@@ -4973,6 +4559,86 @@ public func FfiConverterTypePendingEstablishment_lift(_ buf: RustBuffer) throws 
 #endif
 public func FfiConverterTypePendingEstablishment_lower(_ value: PendingEstablishment) -> RustBuffer {
     return FfiConverterTypePendingEstablishment.lower(value)
+}
+
+
+/**
+ * One blob the object queued for persistence. Enable queueing once per object with
+ * `enable_persistence` (which queues a baseline `Checkpoint`), then drain with
+ * `take_persisted` after EVERY state-advancing call — including one that returned an error,
+ * since partial mutations are real. Pull replaces a foreign callback so no host function
+ * pointer is ever called from Rust.
+ *
+ * Contract on the host:
+ * - Atomically upsert the slot named by `kind` (write-temp-rename, or a DB row) — a
+ * single-object write, never a multi-object one. Keep the newest `seq` per `kind`.
+ * - `bytes` is PLAINTEXT SECRET MATERIAL (signing keys, epoch secrets, KEM material) — seal
+ * it before writing (the key belongs in the platform keystore).
+ *
+ * Driving the object: mutate each session/invitation SEQUENTIALLY — one state-advancing FFI
+ * call at a time per object, draining after each. The seq/blob-kind model assumes this.
+ *
+ * Transmission stays the app's concern: outbound frames carry `depends_on_seq`, and the app
+ * waits until it has durably persisted that `seq` before transmitting frames that publish
+ * stored-private-key material. "Durably persisted seq N" means CONTIGUOUSLY up to N — persist
+ * blobs in `seq` order (the order `take_persisted` returns them) so a durable `Core` at seq N
+ * implies the earlier `Checkpoint` bearing the PQ keys is durable too.
+ */
+public struct PersistedBlob: Equatable, Hashable {
+    public var seq: UInt64
+    public var kind: BlobKind
+    public var bytes: Data
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(seq: UInt64, kind: BlobKind, bytes: Data) {
+        self.seq = seq
+        self.kind = kind
+        self.bytes = bytes
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PersistedBlob: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePersistedBlob: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PersistedBlob {
+        return
+            try PersistedBlob(
+                seq: FfiConverterUInt64.read(from: &buf), 
+                kind: FfiConverterTypeBlobKind.read(from: &buf), 
+                bytes: FfiConverterData.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PersistedBlob, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.seq, into: &buf)
+        FfiConverterTypeBlobKind.write(value.kind, into: &buf)
+        FfiConverterData.write(value.bytes, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePersistedBlob_lift(_ buf: RustBuffer) throws -> PersistedBlob {
+    return try FfiConverterTypePersistedBlob.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePersistedBlob_lower(_ value: PersistedBlob) -> RustBuffer {
+    return FfiConverterTypePersistedBlob.lower(value)
 }
 
 
@@ -6884,7 +6550,7 @@ public func FfiConverterTypeSessionMigrationStagedUpdate_lower(_ value: SessionM
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
- * Which persistence slot a pushed blob targets — see [`ArchiveSink`]. `Core` holds
+ * Which persistence slot a queued blob targets — see [`PersistedBlob`]. `Core` holds
  * everything except the two ML-KEM ratchet trees and is rewritten on every classical
  * mutation; `Checkpoint` is the complete state (incl. the PQ trees) and is written on every
  * PQ-touching mutation and at birth. Each slot is upserted atomically and independently, and
@@ -7727,9 +7393,10 @@ public enum TwoMlsPqError: Swift.Error, Equatable, Hashable, Foundation.Localize
      */
     case ApqInfoMismatch
     /**
-     * `install_sink` was called on an object that already has a persistence sink. Install
-     * once, right after construction or restore — a second call would silently orphan the
-     * first sink (its store would go stale with no further pushes), so it fails fast instead.
+     * `enable_persistence` was called on an object that already has persistence enabled.
+     * Enable once, right after construction or restore — a second call would re-baseline a
+     * host that is already persisting, so it fails fast instead. (Name kept from the
+     * retired foreign-sink API so the error enum's shape is unchanged.)
      */
     case SinkAlreadyInstalled
     /**
@@ -8686,30 +8353,6 @@ fileprivate struct FfiConverterOptionTypeSessionMigrationRotationCandidate: FfiC
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypePqFrameKind: FfiConverterRustBuffer {
-    typealias SwiftType = PqFrameKind?
-
-    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
-        guard let value = value else {
-            writeInt(&buf, Int8(0))
-            return
-        }
-        writeInt(&buf, Int8(1))
-        FfiConverterTypePqFrameKind.write(value, into: &buf)
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
-        switch try readInt(&buf) as Int8 {
-        case 0: return nil
-        case 1: return try FfiConverterTypePqFrameKind.read(from: &buf)
-        default: throw UniffiInternalError.unexpectedOptionalTag
-        }
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterOptionTypeSessionMigrationPqInflight: FfiConverterRustBuffer {
     typealias SwiftType = SessionMigrationPqInflight?
 
@@ -8825,6 +8468,31 @@ fileprivate struct FfiConverterSequenceTypeMigrationTableEntry: FfiConverterRust
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeMigrationTableEntry.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePersistedBlob: FfiConverterRustBuffer {
+    typealias SwiftType = [PersistedBlob]
+
+    public static func write(_ value: [PersistedBlob], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePersistedBlob.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PersistedBlob] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PersistedBlob]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePersistedBlob.read(from: &buf))
         }
         return seq
     }
@@ -8964,12 +8632,6 @@ public func bindingContractVersion() -> UInt64  {
     )
 })
 }
-public func version() -> String  {
-    return try!  FfiConverterString.lift(try! rustCall() {
-    uniffi_two_mls_pq_fn_func_version($0
-    )
-})
-}
 /**
  * Decode an [`encode_combiner_key_package`] blob back into the key package pair.
  */
@@ -9073,19 +8735,6 @@ public func parseMlsKeyPackage(bytes: Data)throws  -> MlsKeyPackage  {
     )
 })
 }
-/**
- * Classify a PQ side-band frame by its leading tag byte (`message[0]`). Returns `None` for
- * any byte that is not one of the six side-band tags — the host treats that as a malformed
- * side-band frame. Single source of truth for the wire tags: the host dispatches on the
- * returned kind rather than matching raw bytes it would otherwise have to keep in sync here.
- */
-public func pqFrameKind(tag: UInt8) -> PqFrameKind?  {
-    return try!  FfiConverterOptionTypePqFrameKind.lift(try! rustCall() {
-    uniffi_two_mls_pq_fn_func_pq_frame_kind(
-        FfiConverterUInt8.lower(tag),$0
-    )
-})
-}
 
 private enum InitializationResult {
     case ok
@@ -9103,9 +8752,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.contractVersionMismatch
     }
     if (uniffi_two_mls_pq_checksum_func_binding_contract_version() != 52582) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_two_mls_pq_checksum_func_version() != 33499) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_func_decode_combiner_key_package() != 61532) {
@@ -9129,18 +8775,6 @@ private let initializationResult: InitializationResult = {
     if (uniffi_two_mls_pq_checksum_func_parse_mls_key_package() != 1919) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_func_pq_frame_kind() != 58010) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_two_mls_pq_checksum_method_archivesink_persist() != 64624) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_two_mls_pq_checksum_method_mlsciphersuite_is_combiner_classical() != 23721) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_two_mls_pq_checksum_method_mlsciphersuite_is_combiner_pq() != 27749) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_two_mls_pq_checksum_method_mlsciphersuite_value() != 46029) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -9153,22 +8787,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_combiner_key_package() != 32092) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_enable_persistence() != 24223) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_forward_group_id() != 59815) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_hpke_open() != 24281) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_install_sink() != 4147) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_migration_export() != 43948) {
+    if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_migration_export() != 26768) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_open_initial() != 36225) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_processed_welcome_group_id() != 55990) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_receive() != 61974) {
@@ -9177,10 +8808,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_state_seq() != 33948) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_method_twomlspqprincipal_client_id() != 3607) {
+    if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_take_persisted() != 30980) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_method_twomlspqprincipal_generate_combiner_key_package() != 56530) {
+    if (uniffi_two_mls_pq_checksum_method_twomlspqprincipal_client_id() != 3607) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_method_twomlspqprincipal_generate_invitation() != 5215) {
@@ -9195,19 +8826,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_two_mls_pq_checksum_method_twomlspqsession_bootstrap_kp_commitment() != 55432) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_method_twomlspqsession_epochs() != 27665) {
+    if (uniffi_two_mls_pq_checksum_method_twomlspqsession_enable_persistence() != 48523) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_method_twomlspqsession_has_receive_group() != 35549) {
+    if (uniffi_two_mls_pq_checksum_method_twomlspqsession_epochs() != 27665) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_method_twomlspqsession_initial_welcome() != 13904) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_method_twomlspqsession_install_establishment_envelope() != 28716) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_two_mls_pq_checksum_method_twomlspqsession_install_sink() != 61277) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_method_twomlspqsession_is_established() != 41629) {
@@ -9234,10 +8862,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_two_mls_pq_checksum_method_twomlspqsession_set_initial_return_key_package() != 43095) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_method_twomlspqsession_set_pad_target() != 13394) {
+    if (uniffi_two_mls_pq_checksum_method_twomlspqsession_set_pad_target() != 48347) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_method_twomlspqsession_state_seq() != 41299) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_two_mls_pq_checksum_method_twomlspqsession_take_persisted() != 57998) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_method_twomlspqsession_their_principal_state() != 51428) {
@@ -9282,7 +8913,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_two_mls_pq_checksum_method_twomlspqsession_should_listen_on() != 34726) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_method_twomlspqsession_migration_export() != 39391) {
+    if (uniffi_two_mls_pq_checksum_method_twomlspqsession_migration_export() != 63432) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_method_twomlspqsession_my_pq_turn() != 12380) {
@@ -9324,13 +8955,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_two_mls_pq_checksum_method_twomlspqsession_pq_take_pending_outbound() != 2145) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_constructor_mlsciphersuite_ml_kem_768() != 8052) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_two_mls_pq_checksum_constructor_mlsciphersuite_new() != 734) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_two_mls_pq_checksum_constructor_mlsciphersuite_x25519_aes128() != 61516) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_constructor_mlsciphersuite_x25519_chacha() != 46953) {
@@ -9342,17 +8967,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_two_mls_pq_checksum_constructor_twomlspqprincipal_new() != 59164) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_constructor_twomlspqsession_accept() != 20471) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_two_mls_pq_checksum_constructor_twomlspqsession_initiate() != 37020) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_constructor_twomlspqsession_restore() != 61833) {
+    if (uniffi_two_mls_pq_checksum_constructor_twomlspqsession_restore() != 4407) {
         return InitializationResult.apiChecksumMismatch
     }
 
-    uniffiCallbackInitArchiveSink()
     return InitializationResult.ok
 }()
 

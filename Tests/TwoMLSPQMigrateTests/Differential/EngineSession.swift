@@ -162,22 +162,50 @@ protocol EngineSession: AnyObject {
 
 // MARK: - Rust adapter
 
-/// Captures the Rust engine's push-sink blobs. A restored Rust session has no sink, so the
-/// adapter re-installs this SAME instance after a restore — keeping every blob already
-/// recorded resolvable, so a later restore targeting a pre-restore seq still finds it.
+/// Records the Rust engine's queued blobs. The adapter keeps this SAME instance across a
+/// restore — keeping every blob already recorded resolvable, so a later restore targeting a
+/// pre-restore seq still finds it.
 @available(macOS 26, iOS 26, *)
-final class RecordingSink: ArchiveSink, @unchecked Sendable {
+final class RecordingSink: @unchecked Sendable {
 	private let lock = NSLock()
 	private var blobs: [RecordedBlob] = []
 	private var payloads: [String: Data] = [:]
 
-	func persist(seq: UInt64, kind: TwoMLSPQBinding.BlobKind, archive: Data) {
+	func record(seq: UInt64, kind: TwoMLSPQBinding.BlobKind, bytes: Data) {
 		let snapshotKind: BlobSnapshotKind = kind == .core ? .core : .checkpoint
 		lock.lock()
+		defer { lock.unlock() }
 		blobs.append(RecordedBlob(seq: seq, kind: snapshotKind))
-		payloads[RecordedBlob(seq: seq, kind: snapshotKind).key] = archive
-		lock.unlock()
+		payloads[RecordedBlob(seq: seq, kind: snapshotKind).key] = bytes
 	}
+
+	#if TWOMLSPQ_PIN_BINDING
+		/// The pin's foreign-callback persistence (removed from the binding at contract 37).
+		final class Callback: ArchiveSink, @unchecked Sendable {
+			let sink: RecordingSink
+			init(_ sink: RecordingSink) { self.sink = sink }
+			func persist(seq: UInt64, kind: TwoMLSPQBinding.BlobKind, archive: Data) {
+				sink.record(seq: seq, kind: kind, bytes: archive)
+			}
+		}
+
+		func attach(to session: TwoMLSPQBinding.TwoMlsPqSession) throws {
+			try session.installSink(sink: Callback(self))
+		}
+
+		func drain(_ session: TwoMLSPQBinding.TwoMlsPqSession) {}
+	#else
+		func attach(to session: TwoMLSPQBinding.TwoMlsPqSession) throws {
+			try session.enablePersistence()
+			drain(session)
+		}
+
+		func drain(_ session: TwoMLSPQBinding.TwoMlsPqSession) {
+			for blob in session.takePersisted() {
+				record(seq: blob.seq, kind: blob.kind, bytes: blob.bytes)
+			}
+		}
+	#endif
 
 	func recorded() -> [RecordedBlob] {
 		lock.lock()
@@ -205,11 +233,15 @@ final class RustEngineSession: EngineSession {
 
 	init(session: TwoMLSPQBinding.TwoMlsPqSession) throws {
 		self.session = session
-		try session.installSink(sink: sink)
+		try sink.attach(to: session)
 		lastSeq = session.stateSeq()
 	}
 
-	private func drainSink() { lastSeq = max(lastSeq, session.stateSeq()) }
+	// Also drained on every read, so blobs an erroring call queued are recorded too.
+	private func drainSink() {
+		sink.drain(session)
+		lastSeq = max(lastSeq, session.stateSeq())
+	}
 
 	func isFullyEstablished() -> Bool { session.isFullyEstablished() }
 	func hasPendingRotation() -> Bool {
@@ -218,8 +250,11 @@ final class RustEngineSession: EngineSession {
 	}
 	func sendEpoch() -> UInt64 { session.epochs().classicalEpoch }
 	func lastStateSeq() -> UInt64 { max(lastSeq, session.stateSeq()) }
-	func recordedBlobs() -> [RecordedBlob] { sink.recorded() }
-	func maxPersistedSeq() -> UInt64 { sink.recorded().map(\.seq).max() ?? 0 }
+	func recordedBlobs() -> [RecordedBlob] {
+		drainSink()
+		return sink.recorded()
+	}
+	func maxPersistedSeq() -> UInt64 { recordedBlobs().map(\.seq).max() ?? 0 }
 
 	func prepareToEncrypt(proposing: Data?) throws -> PrepareOutcome {
 		let result = try session.prepareToEncrypt(
@@ -337,15 +372,16 @@ final class RustEngineSession: EngineSession {
 		session = try TwoMLSPQBinding.TwoMlsPqSession.restore(
 			core: core.map { TwoMLSPQBinding.Archive(bytes: $0) },
 			checkpoint: checkpoint.map { TwoMLSPQBinding.Archive(bytes: $0) })
-		// A restored session has no sink. Re-install the SAME sink (never a fresh one), so
-		// the blobs already recorded stay resolvable — otherwise a second restore targeting
-		// a pre-restore seq would no-op on Rust while Swift still resolves it.
-		try session.installSink(sink: sink)
+		// A restored session starts with persistence disabled. Record into the SAME sink
+		// (never a fresh one), so the blobs already recorded stay resolvable — otherwise a
+		// second restore targeting a pre-restore seq would no-op on Rust while Swift still
+		// resolves it.
+		try sink.attach(to: session)
 		lastSeq = session.stateSeq()
 	}
 
 	private func latestBlob(kind: BlobSnapshotKind, atOrBefore seq: UInt64) -> Data? {
-		sink.recorded()
+		recordedBlobs()
 			.filter { $0.kind == kind && $0.seq <= seq }
 			.max { $0.seq < $1.seq }
 			.flatMap { sink.payload(seq: $0.seq, kind: $0.kind) }

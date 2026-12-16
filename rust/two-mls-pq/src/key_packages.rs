@@ -112,14 +112,6 @@ impl TwoMlsPqPrincipal {
         }
     }
 
-    /// Generate a paired classical (0x0003) + PQ (0xFDEA) key package bundle
-    /// for use in the APQ/Combiner construction.
-    pub fn generate_combiner_key_package(&self) -> Result<CombinerKeyPackage> {
-        let classical = self.generate_key_package(MlsCipherSuite::x25519_chacha())?;
-        let pq = self.generate_key_package(MlsCipherSuite::ml_kem_768())?;
-        Ok(CombinerKeyPackage { classical, pq })
-    }
-
     /// Generate a combiner key package and capture it, with the signing identity, into a
     /// self-contained [`TwoMlsPqInvitation`] archive. The identity keeps no key-package
     /// private data — the Invitation owns it. Publish the invitation's `combinerKeyPackage`
@@ -137,10 +129,21 @@ impl TwoMlsPqPrincipal {
             &SpawnedGroups::new(),
             &ProcessedWelcomes::new(),
             &BootstrapCommitments::new(),
-            // A freshly generated invitation starts at seq 0 (no mutations yet); a sink is
-            // attached later via `install_sink`, which pushes the baseline at this seq.
+            // A freshly generated invitation starts at seq 0 (no mutations yet);
+            // `enable_persistence` later queues the baseline at this seq.
             0,
         )
+    }
+}
+
+#[cfg(any(test, feature = "benchmark_util"))]
+impl TwoMlsPqPrincipal {
+    /// Generate a paired classical (0x0003) + PQ (0xFDEA) key package bundle
+    /// for use in the APQ/Combiner construction.
+    pub fn generate_combiner_key_package(&self) -> Result<CombinerKeyPackage> {
+        let classical = self.generate_key_package(MlsCipherSuite::x25519_chacha())?;
+        let pq = self.generate_key_package(MlsCipherSuite::ml_kem_768())?;
+        Ok(CombinerKeyPackage { classical, pq })
     }
 }
 
@@ -694,17 +697,13 @@ struct InvitationInner {
     /// stamps each pushed blob. `u64` so it cannot overflow; the bump is a `checked_add` that
     /// stops persisting rather than wrapping (the crate denies panic).
     state_seq: u64,
-    /// The foreign persistence hook this invitation pushes to after every state-advancing
-    /// mutation (see [`crate::ArchiveSink`]). `None` opts out (tests, benches). Not part of
-    /// the archive — it is live plumbing supplied at construction via `install_sink`.
-    sink: Option<Arc<dyn crate::ArchiveSink>>,
+    /// The persistence queue (see [`crate::PersistedBlob`]). Disabled for tests and benches.
+    /// Not part of the archive — it is live plumbing re-enabled after each construction.
+    outbox: crate::Outbox,
 }
 
-/// A checkpoint ready to push once the caller has dropped the lock: `(sink, seq, bytes)`.
-type PendingCheckpointPush = (Arc<dyn crate::ArchiveSink>, u64, Vec<u8>);
-
 impl InvitationInner {
-    /// Encode this invitation's persisted form (everything but the live `sink`).
+    /// Encode this invitation's persisted form (everything but the live `outbox`).
     fn encode(&self) -> Result<Vec<u8>> {
         encode_archive(
             &self.invitation,
@@ -716,24 +715,21 @@ impl InvitationInner {
         )
     }
 
-    /// Bump `state_seq` and, if a sink is installed, encode a fresh checkpoint UNDER the
-    /// caller's lock — returning `(sink, seq, bytes)` for the caller to `persist` once the
-    /// guard is dropped (encode inside the lock, push outside, mirroring the session).
-    /// `Ok(None)` when there is no sink or the counter saturated (unreachable in practice); the
-    /// bump still lands so `state_seq` counts mutations whether or not a sink is attached. An
-    /// encode-after-mutation failure is SURFACED (`Err`) — mirroring the session's
-    /// `mutate_and_persist` — so the caller reports it rather than silently returning a session
-    /// whose state was mutated but never persisted.
-    fn bump_and_encode(&mut self) -> Result<Option<PendingCheckpointPush>> {
+    /// Bump `state_seq` and, if persistence is enabled, queue a fresh checkpoint. A saturated
+    /// counter (unreachable in practice) skips the blob; the bump otherwise lands whether or
+    /// not persistence is enabled. An encode-after-mutation failure is SURFACED (`Err`) —
+    /// mirroring the session's `mutate_and_persist` — so the caller reports it rather than
+    /// silently returning a session whose state was mutated but never persisted.
+    fn bump_and_queue(&mut self) -> Result<()> {
         let Some(next) = self.state_seq.checked_add(1) else {
-            return Ok(None);
+            return Ok(());
         };
         self.state_seq = next;
-        let Some(sink) = self.sink.clone() else {
-            return Ok(None);
-        };
-        let bytes = self.encode()?;
-        Ok(Some((sink, next, bytes)))
+        if self.outbox.is_enabled() {
+            let bytes = self.encode()?;
+            self.outbox.push(next, crate::BlobKind::Checkpoint, bytes);
+        }
+        Ok(())
     }
 }
 
@@ -764,33 +760,32 @@ impl TwoMlsPqInvitation {
                 processed,
                 bootstrap_commitments,
                 state_seq,
-                // Attached post-construction via `install_sink` (same as the session's
-                // restore path); a fresh invitation starts with no persistence hook.
-                sink: None,
+                // Enabled post-construction via `enable_persistence` (same as the session's
+                // restore path).
+                outbox: crate::Outbox::default(),
             }),
         }))
     }
 
-    /// Attach the persistence hook (see [`crate::ArchiveSink`]) this invitation pushes to
-    /// after every state-advancing mutation, and immediately push a baseline `Checkpoint` at
-    /// the current `state_seq` so the sink starts from a complete snapshot. Call once, right
-    /// after construction and before use — mutations made before installing are not pushed (a
-    /// fresh invitation has none; a restored one re-baselines here). Installing does not
-    /// itself advance `state_seq`. The invitation is monolithic (no ML-KEM ratchet trees to
-    /// split off), so it only ever pushes `Checkpoint`.
-    pub fn install_sink(&self, sink: Arc<dyn crate::ArchiveSink>) -> Result<()> {
+    /// Start queueing a blob after every state-advancing mutation (see
+    /// [`crate::PersistedBlob`]), and immediately queue a baseline `Checkpoint` at the current
+    /// `state_seq`. Call once, right after construction and before use — mutations made before
+    /// enabling are not queued (a fresh invitation has none; a restored one re-baselines here).
+    /// Enabling does not itself advance `state_seq`. The invitation is monolithic (no ML-KEM
+    /// ratchet trees to split off), so it only ever queues `Checkpoint`.
+    pub fn enable_persistence(&self) -> Result<()> {
         let mut inner = self.lock();
-        // Install exactly once (see `TwoMlsPqSession::install_sink`): a second call would
-        // silently orphan the first sink, so reject it.
-        if inner.sink.is_some() {
-            return Err(TwoMlsPqError::SinkAlreadyInstalled);
-        }
-        inner.sink = Some(Arc::clone(&sink));
+        inner.outbox.enable()?;
         let seq = inner.state_seq;
         let bytes = inner.encode()?;
-        drop(inner);
-        sink.persist(seq, crate::BlobKind::Checkpoint, bytes);
+        inner.outbox.push(seq, crate::BlobKind::Checkpoint, bytes);
         Ok(())
+    }
+
+    /// Drain the blobs queued since the last call, in `seq` order. Call after every
+    /// state-advancing call. Empty while persistence is disabled.
+    pub fn take_persisted(&self) -> Vec<crate::PersistedBlob> {
+        self.lock().outbox.take()
     }
 
     /// The current per-invitation mutation counter (bumped once per successful `receive`),
@@ -824,7 +819,7 @@ impl TwoMlsPqInvitation {
     /// material is gone); the caller then mints an `identity: nil` archive.
     ///
     /// Emits PLAINTEXT SECRET material (signing keys, HPKE secret keys) — the caller seals:
-    /// this inherits the `ArchiveSink` contract, where the host is responsible for
+    /// this inherits the `PersistedBlob` contract, where the host is responsible for
     /// encrypting any persisted form. The signature PUBLIC keys are derived here from the
     /// stored secrets so the payload is byte-complete for the mint's cross-checks.
     ///
@@ -1131,15 +1126,11 @@ impl TwoMlsPqInvitation {
             inner.invitation.pq_kpd = None;
         }
 
-        // A successful receive advanced state: bump the counter and (if a sink is installed)
-        // encode the checkpoint under the lock, then push it once the guard is dropped. A
-        // failed receive never reaches here, so it pushes nothing; a failed encode surfaces as
-        // `Err` (state was mutated but not persisted — the caller must not treat it as durable).
-        let push = inner.bump_and_encode()?;
-        drop(inner);
-        if let Some((sink, seq, bytes)) = push {
-            sink.persist(seq, crate::BlobKind::Checkpoint, bytes);
-        }
+        // A successful receive advanced state: bump the counter and (if enabled) queue the
+        // checkpoint. A failed receive never reaches here, so it queues nothing; a failed encode
+        // surfaces as `Err` (state was mutated but not persisted — the caller must not treat it
+        // as durable).
+        inner.bump_and_queue()?;
         Ok(session)
     }
 
@@ -1152,21 +1143,6 @@ impl TwoMlsPqInvitation {
         self.lock()
             .spawned
             .get(&spawn_token)
-            .map(|classical| MlsGroupId {
-                bytes: classical.clone(),
-            })
-    }
-
-    /// Resolve a welcome against the processed-welcome ledger: `Some` names the receive
-    /// group (classical, message-half id) of the session this invitation already spawned
-    /// from these exact welcome bytes — a re-delivery, to be routed to the owning session
-    /// rather than passed to `receive` (which would reject it as `DuplicateWelcome`).
-    /// `None` means the welcome is fresh. The content-keyed counterpart of
-    /// `forward_group_id`: this one needs no host token convention, only the bytes.
-    pub fn processed_welcome_group_id(&self, welcome: Vec<u8>) -> Option<MlsGroupId> {
-        self.lock()
-            .processed
-            .get(&crate::sha256(&welcome))
             .map(|classical| MlsGroupId {
                 bytes: classical.clone(),
             })
@@ -1245,7 +1221,28 @@ impl TwoMlsPqInvitation {
             .map_err(|_| TwoMlsPqError::DecryptionFailed)?;
         Ok(plaintext.to_vec())
     }
+}
 
+#[cfg(test)]
+impl TwoMlsPqInvitation {
+    /// Resolve a welcome against the processed-welcome ledger: `Some` names the receive
+    /// group (classical, message-half id) of the session this invitation already spawned
+    /// from these exact welcome bytes — a re-delivery, to be routed to the owning session
+    /// rather than passed to `receive` (which would reject it as `DuplicateWelcome`).
+    /// `None` means the welcome is fresh. The content-keyed counterpart of
+    /// `forward_group_id`: this one needs no host token convention, only the bytes.
+    pub fn processed_welcome_group_id(&self, welcome: Vec<u8>) -> Option<MlsGroupId> {
+        self.lock()
+            .processed
+            .get(&crate::sha256(&welcome))
+            .map(|classical| MlsGroupId {
+                bytes: classical.clone(),
+            })
+    }
+}
+
+#[uniffi::export]
+impl TwoMlsPqInvitation {
     /// Open a §A.1 envelope blob (produced by `initiate`, by every pre-establishment
     /// `encrypt`, or by `pq_bootstrap_envelope`), dispatching on the inner authenticated
     /// leading tag into [`OpenedInitial`]. Decrypt-only and **state-free** — it does NOT
@@ -1282,7 +1279,7 @@ impl TwoMlsPqInvitation {
 
 impl TwoMlsPqInvitation {
     /// Serialise the invitation as one blob — the legacy pull path, NOT on the FFI surface
-    /// (push persistence via `ArchiveSink` + `install_sink` replaced it). Kept `pub` for
+    /// (queued persistence via `enable_persistence` + `take_persisted` replaced it). Kept `pub` for
     /// in-crate tests only.
     pub fn archive(&self) -> Result<Vec<u8>> {
         self.lock().encode()
@@ -2544,7 +2541,7 @@ mod tests {
         );
     }
 
-    /// Push-based persistence: `install_sink` pushes exactly one baseline `Checkpoint` at the
+    /// Queued persistence: `enable_persistence` queues exactly one baseline `Checkpoint` at the
     /// current seq (no bump); a successful `receive` bumps the seq and pushes another
     /// `Checkpoint`; a failed (replayed) `receive` pushes nothing and leaves the seq alone;
     /// and restoring from the newest pushed blob carries the processed ledger and the advanced
@@ -2555,27 +2552,23 @@ mod tests {
         use crate::test_utils::{commitment_of, make_classical_kp, make_client};
         use std::sync::{Arc, Mutex};
 
-        /// Records every pushed blob — the test analogue of a persistence layer.
-        #[derive(Default)]
+        /// Records every queued blob — the test analogue of a persistence layer.
         struct RecordingSink {
+            invitation: Arc<super::TwoMlsPqInvitation>,
             pushes: Mutex<Vec<(u64, crate::BlobKind, Vec<u8>)>>,
-        }
-        impl crate::ArchiveSink for RecordingSink {
-            fn persist(&self, seq: u64, kind: crate::BlobKind, archive: Vec<u8>) {
-                self.pushes
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push((seq, kind, archive));
-            }
         }
         impl RecordingSink {
             fn snapshot(&self) -> Vec<(u64, crate::BlobKind, Vec<u8>)> {
-                self.pushes
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone()
+                let mut pushes = self.pushes.lock().unwrap_or_else(|e| e.into_inner());
+                pushes.extend(
+                    self.invitation
+                        .take_persisted()
+                        .into_iter()
+                        .map(|b| (b.seq, b.kind, b.bytes)),
+                );
+                pushes.clone()
             }
-            /// The newest pushed blob (highest seq) — the newest-per-slot a real sink keeps.
+            /// The newest queued blob (highest seq) — the newest-per-slot a real host keeps.
             fn latest(&self) -> Vec<u8> {
                 self.snapshot()
                     .into_iter()
@@ -2594,9 +2587,12 @@ mod tests {
         )));
         let bob_kp = bob_inv.combiner_key_package();
 
-        // install_sink pushes exactly one baseline checkpoint at seq 0, without bumping.
-        let sink = Arc::new(RecordingSink::default());
-        assert_ok!(bob_inv.install_sink(sink.clone()));
+        // enable_persistence queues exactly one baseline checkpoint at seq 0, without bumping.
+        assert_ok!(bob_inv.enable_persistence());
+        let sink = RecordingSink {
+            invitation: Arc::clone(&bob_inv),
+            pushes: Mutex::default(),
+        };
         assert_eq!(bob_inv.state_seq(), 0);
         let baseline = sink.snapshot();
         assert_eq!(baseline.len(), 1);

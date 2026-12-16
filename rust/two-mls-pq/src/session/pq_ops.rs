@@ -1484,16 +1484,7 @@ impl TwoMlsPqSession {
         // The take advanced state — persist Core (a side-band frame changes no group).
         // Keyed on the take, like `pending_outbound`: an (unreachable) seal failure still
         // consumed the parked frame.
-        if let Some(s) = inner.state_seq.checked_add(1) {
-            inner.state_seq = s;
-        }
-        let seq = inner.state_seq;
-        if let Some(sink) = inner.sink.clone() {
-            if let Ok(bytes) = archive::encode_core(&mut inner) {
-                drop(inner);
-                sink.persist(seq, crate::BlobKind::Core, bytes);
-            }
-        }
+        inner.bump_and_queue(crate::BlobKind::Core);
         out
     }
 

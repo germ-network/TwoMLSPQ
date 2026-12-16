@@ -247,7 +247,7 @@ and records
   `receive` consults the same ledger up front and rejects a re-delivery as
   `DuplicateWelcome` before claiming or reserving anything.
 
-The invitation pushes these to its `ArchiveSink` after every `receive` — the consumed
+The invitation queues these for `take_persisted` after every `receive` — the consumed
 set, the forward table, the processed-welcome ledger, and the bootstrap-commitment routing
 table (contract 23) — so all four survive a restore. The token is opaque
 to this crate — the caller picks the convention (Germ's adapter digests the envelope's

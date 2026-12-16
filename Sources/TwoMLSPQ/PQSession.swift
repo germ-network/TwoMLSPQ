@@ -269,7 +269,14 @@ public typealias SideBandSealing = TwoMLSPQTypes.SideBandSealing
 //     carry per-group leaf keys, the rotation candidate, the own-offer window, and
 //     deployed-engine flags, appended to `SessionMigrationExport`'s memberwise init. No
 //     wire or error-variant change.
-private let expectedBindingContract: UInt64 = 36
+// v37: no foreign callbacks — `installSink(sink:)`/`ArchiveSink` give way to
+//     `enablePersistence()` + `takePersisted() -> [PersistedBlob]`, which `PersistenceRelay`
+//     drains into the host's `PersistenceSink` before each mutating call returns (same
+//     blobs, same order, same timing). Unused exports dropped (`version`, `pqFrameKind`,
+//     `accept`, `hasReceiveGroup`, `processedWelcomeGroupId`, `generateCombinerKeyPackage`,
+//     and `MlsCipherSuite`'s `mlKem768`/`x25519Aes128`/`isCombinerPq`/
+//     `isCombinerClassical`). No wire, archive, or error-variant change.
+private let expectedBindingContract: UInt64 = 37
 
 enum TwoMLSPQBindingContract {
 	static let verified: Void = {
@@ -298,23 +305,26 @@ private func liftDigest(_ raw: Data) throws(SessionError) -> Data {
 
 // MARK: - Persistence adapter
 
-/// Bridges the abstract `PersistenceSink` onto the generated `ArchiveSink`
-/// foreign trait (the binding's first — Rust holds the adapter via uniffi's
-/// handle map for as long as the object holds the sink, so no wrapper-side
-/// retention is needed). `final` + `let` ⇒ Sendable, matching the generated
-/// protocol's `AnyObject, Sendable` bounds; the enqueue-only / non-blocking /
-/// no-re-entry contract is the wrapped sink's to honor (documented on
-/// `PersistenceSink`).
-private final class PQSinkAdapter: TwoMLSPQBinding.ArchiveSink {
-	private let wrapped: any PersistenceSink
+/// Relays the blobs a Rust object queued to the host's `PersistenceSink`. The crate
+/// takes no foreign callback (no host function pointer is ever called from Rust); it queues
+/// each blob and the wrapper drains the queue before every mutating call returns, so the
+/// sink still receives every blob, in seq order, synchronously inside the call — the
+/// timing the `PersistenceSink` contract promises.
+final class PersistenceRelay: @unchecked Sendable {
+	private let lock = NSLock()
+	private var sink: (any PersistenceSink)?
 
-	init(_ wrapped: any PersistenceSink) {
-		self.wrapped = wrapped
+	func install(_ sink: any PersistenceSink) {
+		lock.withLock { self.sink = sink }
 	}
 
-	func persist(seq: UInt64, kind: TwoMLSPQBinding.BlobKind, archive: Data) {
-		wrapped.persist(
-			seq: seq, slot: PersistedSlot(kind), bytes: archive)
+	/// Deliver `drain()`'s blobs; `drain` is not called while no sink is installed.
+	func flush(_ drain: () -> [TwoMLSPQBinding.PersistedBlob]) {
+		guard let sink = lock.withLock({ self.sink }) else { return }
+		for blob in drain() {
+			sink.persist(
+				seq: blob.seq, slot: PersistedSlot(blob.kind), bytes: blob.bytes)
+		}
 	}
 }
 
@@ -479,16 +489,16 @@ public struct PQPendingEstablishment {
 	public let envelope: Data
 	public let welcome: Data
 	private let ciphertext: Data
-	private let base: TwoMLSPQBinding.TwoMlsPqSession
+	private let session: PQSession
 
 	init(
 		_ base: TwoMLSPQBinding.PendingEstablishment, ciphertext: Data,
-		session: TwoMLSPQBinding.TwoMlsPqSession
+		session: PQSession
 	) {
 		self.envelope = base.envelope
 		self.welcome = base.welcome
 		self.ciphertext = ciphertext
-		self.base = session
+		self.session = session
 	}
 
 	/// Resume after verifying the delegation and durably admitting the credential.
@@ -508,12 +518,20 @@ public struct PQPendingEstablishment {
 	public func resume(
 		admittedCreator: ClientID
 	) throws(SessionError) -> PQDecryptResult? {
+		try session.persisting { () throws(SessionError) in
+			try resumeBody(admittedCreator)
+		}
+	}
+
+	private func resumeBody(_ admittedCreator: ClientID) throws(SessionError)
+		-> PQDecryptResult?
+	{
 		try mapPQErrors(.processIncoming) {
 			// The digests match the crate's `sha256` exactly — `PQDigest.raw(over:)` is
 			// the same primitive `crate::sha256` emits, pinned by the derivation canary.
 			// Computed here from the surfaced bytes, so the pair is always the one the
 			// host verified. Untagged: the FFI carries bare digests.
-			let raw = try base.processIncomingApproved(
+			let raw = try session.base.processIncomingApproved(
 				ciphertext: ciphertext,
 				approvedEnvelopeDigest: PQDigest.raw(over: envelope),
 				approvedWelcomeDigest: PQDigest.raw(over: welcome),
@@ -544,6 +562,7 @@ public struct PQPendingEstablishment {
 /// Adapter wrapping a `TwoMLSPQBinding.TwoMlsPqSession`.
 public struct PQSession {
 	let base: TwoMLSPQBinding.TwoMlsPqSession
+	private let relay = PersistenceRelay()
 
 	init(_ base: TwoMLSPQBinding.TwoMlsPqSession) {
 		// Warm-start restore is the likeliest FIRST FFI touch after an app
@@ -591,8 +610,17 @@ public struct PQSession {
 	) throws(SessionError) {
 		// `.sinkAlreadyInstalled` on a second call.
 		try mapPQErrors(.installSink) {
-			try base.installSink(sink: PQSinkAdapter(sink))
+			try base.enablePersistence()
 		}
+		relay.install(sink)
+		relay.flush(base.takePersisted)
+	}
+
+	/// Run a call that may advance session state, then hand whatever the session queued to
+	/// the installed sink — on the error path too, since partial mutations persist.
+	func persisting<T, E: Error>(_ body: () throws(E) -> T) throws(E) -> T {
+		defer { relay.flush(base.takePersisted) }
+		return try body()
 	}
 
 	// MARK: Born-dedicated establishment (contract 26)
@@ -629,8 +657,10 @@ public struct PQSession {
 				detail: "establishment envelope must be non-empty (the host-signed "
 					+ "delegation over pendingEstablishmentWelcome)")
 		}
-		try mapPQErrors(.receive) {
-			try base.installEstablishmentEnvelope(envelope: envelope)
+		try persisting { () throws(SessionError) in
+			try mapPQErrors(.receive) {
+				try base.installEstablishmentEnvelope(envelope: envelope)
+			}
 		}
 	}
 
@@ -683,17 +713,21 @@ public struct PQSession {
 	public func prepareToEncrypt(
 		proposing: ClientID?
 	) throws(SessionError) -> PQPrepareEncryptResult? {
-		try mapPQErrors(.prepareToEncrypt) {
-			try PQPrepareEncryptResult(
-				base.prepareToEncrypt(proposing: proposing?.pqClientId))
+		try persisting { () throws(SessionError) in
+			try mapPQErrors(.prepareToEncrypt) {
+				try PQPrepareEncryptResult(
+					base.prepareToEncrypt(proposing: proposing?.pqClientId))
+			}
 		}
 	}
 
 	public func encrypt(
 		appMessage: Data
 	) throws(SessionError) -> PQEncryptResult {
-		try mapPQErrors(.encrypt) {
-			PQEncryptResult(try base.encrypt(appMessage: appMessage))
+		try persisting { () throws(SessionError) in
+			try mapPQErrors(.encrypt) {
+				PQEncryptResult(try base.encrypt(appMessage: appMessage))
+			}
 		}
 	}
 
@@ -705,8 +739,10 @@ public struct PQSession {
 	/// `AttachmentHeader.keyId`, separating every attachment's CEK from every
 	/// other's even within one epoch.
 	public func exportAttachmentCEKSend(keyId: Data) throws(SessionError) -> Data {
-		try mapPQErrors(.encrypt) {
-			try base.exportAttachmentCekSend(keyId: keyId)
+		try persisting { () throws(SessionError) in
+			try mapPQErrors(.encrypt) {
+				try base.exportAttachmentCekSend(keyId: keyId)
+			}
 		}
 	}
 
@@ -718,8 +754,10 @@ public struct PQSession {
 	/// cannot be opened by this session — not a transient condition to retry.
 	public func exportAttachmentCEKRecv(keyId: Data, epoch: UInt64) throws(SessionError) -> Data
 	{
-		try mapPQErrors(.encrypt) {
-			try base.exportAttachmentCekRecv(keyId: keyId, epoch: epoch)
+		try persisting { () throws(SessionError) in
+			try mapPQErrors(.encrypt) {
+				try base.exportAttachmentCekRecv(keyId: keyId, epoch: epoch)
+			}
 		}
 	}
 
@@ -734,14 +772,17 @@ public struct PQSession {
 		// Contract 26: a `.pendingEstablishment` outcome means the frame is a
 		// born-dedicated establishment handoff and NOTHING was processed — verify
 		// the delegation and resume via the returned handle; see `PQProcessOutcome`.
-		try mapPQErrors(.processIncoming) {
-			let raw = try base.processIncoming(ciphertext: ciphertext)
-			if let pending = raw?.pendingEstablishment {
-				return .pendingEstablishment(
-					PQPendingEstablishment(
-						pending, ciphertext: ciphertext, session: base))
+		try persisting { () throws(SessionError) in
+			try mapPQErrors(.processIncoming) {
+				let raw = try base.processIncoming(ciphertext: ciphertext)
+				if let pending = raw?.pendingEstablishment {
+					return .pendingEstablishment(
+						PQPendingEstablishment(
+							pending, ciphertext: ciphertext,
+							session: self))
+				}
+				return .decrypted(try raw.map(PQDecryptResult.init))
 			}
-			return .decrypted(try raw.map(PQDecryptResult.init))
 		}
 	}
 
@@ -753,8 +794,10 @@ public struct PQSession {
 	public func queueProposal(
 		digest: Data
 	) throws(SessionError) {
-		try mapPQErrors(.pqOperation) {
-			try base.queueProposal(digest: PQDigest.strip(digest))
+		try persisting { () throws(SessionError) in
+			try mapPQErrors(.pqOperation) {
+				try base.queueProposal(digest: PQDigest.strip(digest))
+			}
 		}
 	}
 
@@ -771,7 +814,14 @@ public struct PQSession {
 		// a not-yet-established peer — deliver it fail-open (a staple that fails
 		// to decrypt is a duplicate or damage; the sender re-staples until its
 		// first commit, so drops self-heal).
-		return try mapPQErrors(.forwarded) {
+		return try persisting { () throws(SessionError) in
+			try forwardedBody(headerDecrypted)
+		}
+	}
+
+	private func forwardedBody(_ headerDecrypted: Data) throws(SessionError) -> PQSenderMessage?
+	{
+		try mapPQErrors(.forwarded) {
 			// Fail open on a malformed payload: this is replay/early-delivery
 			// plumbing, and the honest pipeline hands over bytes `decodeHeader`
 			// already parsed — surfacing a parse failure as an error would
@@ -890,10 +940,13 @@ public struct PQSession {
 	public func finishBootstrap(
 		rotating: ClientID?
 	) throws(SessionError) -> PQOutbound {
-		try mapPQErrors(.pqOperation) {
-			PQOutbound(
-				kind: .finishBootstrap,
-				payload: try base.pqBootstrapBegin(rotating: rotating?.pqClientId))
+		try persisting { () throws(SessionError) in
+			try mapPQErrors(.pqOperation) {
+				PQOutbound(
+					kind: .finishBootstrap,
+					payload: try base.pqBootstrapBegin(
+						rotating: rotating?.pqClientId))
+			}
 		}
 	}
 
@@ -904,27 +957,37 @@ public struct PQSession {
 		// seal failure still surfaces. The first call registers the A.3 round and
 		// consumes the KP, re-calls re-seal the same frame, so calling it repeatedly
 		// (or keeping `begin(.finishBootstrap)` too) is safe.
-		do {
-			return try base.pqBootstrapEnvelope()
-		} catch TwoMLSPQBinding.TwoMlsPqError.SessionNotReady {
-			return nil
-		} catch {
-			throw SessionError(pqError: error, at: .pqOperation)
+		try persisting { () throws(SessionError) in
+			do {
+				return try base.pqBootstrapEnvelope()
+			} catch TwoMLSPQBinding.TwoMlsPqError.SessionNotReady {
+				return nil
+			} catch {
+				throw SessionError(pqError: error, at: .pqOperation)
+			}
 		}
 	}
 
 	public func advance(
 		after inbound: PQInbound
 	) -> PQOutbound? {
-		base.pqTakePendingOutbound().map {
-			PQOutbound(kind: inbound.kind, payload: $0)
+		persisting {
+			base.pqTakePendingOutbound().map {
+				PQOutbound(kind: inbound.kind, payload: $0)
+			}
 		}
 	}
 
 	public func ingest(
 		_ message: Data
 	) throws(SessionError) -> PQInbound {
-		return try mapPQErrors(.ingest) {
+		return try persisting { () throws(SessionError) in
+			try ingestBody(message)
+		}
+	}
+
+	private func ingestBody(_ message: Data) throws(SessionError) -> PQInbound {
+		try mapPQErrors(.ingest) {
 			// Frames leave the peer sealed (header encryption, contract v7): the leading
 			// tag is no longer in the clear, so classify by removing the outer seal and
 			// reading the routing `kind` rather than switching on `message.first`. Hand
@@ -1078,6 +1141,7 @@ public struct PQInvitation {
 	public typealias Persisted = PQInvitationArchive
 
 	let base: TwoMLSPQBinding.TwoMlsPqInvitation
+	private let relay = PersistenceRelay()
 
 	init(base: TwoMLSPQBinding.TwoMlsPqInvitation) {
 		_ = TwoMLSPQBindingContract.verified
@@ -1100,8 +1164,10 @@ public struct PQInvitation {
 		_ sink: any PersistenceSink
 	) throws(SessionError) {
 		try mapPQErrors(.installSink) {
-			try base.installSink(sink: PQSinkAdapter(sink))
+			try base.enablePersistence()
 		}
+		relay.install(sink)
+		relay.flush(base.takePersisted)
 	}
 
 	/// Bumps once per successful `receive`.
@@ -1238,6 +1304,7 @@ public struct PQInvitation {
 		newClientId: ClientID?,
 		expectedAppBinding: Data? = nil
 	) throws(SessionError) -> (PQSession, stapled: PQSenderMessage?) {
+		defer { relay.flush(base.takePersisted) }
 		return try mapPQErrors(.receive) {
 			// Contract 26: `newClientId` is optional — `nil` establishes under the
 			// invitation identity (the nil topology: no dedicated principal, no signed
@@ -1484,8 +1551,11 @@ public struct PQClient {
 			// CAPTURE ORDERING: persist-capture the session AFTER this call — the
 			// attached payload rides the archive, and a capture taken between `reply`
 			// and here restores a replier whose re-staples carry no identity envelope.
-			try mySendGroup.base.setInitialAppPayload(payload: appWelcome)
-			guard let envelope = mySendGroup.base.pendingOutbound() else {
+			let envelope = try mySendGroup.persisting {
+				try mySendGroup.base.setInitialAppPayload(payload: appWelcome)
+				return mySendGroup.base.pendingOutbound()
+			}
+			guard let envelope else {
 				throw SessionError(
 					code: .internalError,
 					detail:

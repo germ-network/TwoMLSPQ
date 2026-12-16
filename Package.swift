@@ -212,7 +212,10 @@ let package = Package(
 						"SessionMigrationTests.swift",
 						"SessionProfileCrossEngineTests.swift",
 					] : []),
-			resources: [.copy("Fixtures"), .copy("DifferentialResources")]
+			resources: [.copy("Fixtures"), .copy("DifferentialResources")],
+			// The pin's binding persists through the retired `ArchiveSink` callback; the
+			// differential facade branches on this to drive whichever API it was built with.
+			swiftSettings: pinBinding ? [.define("TWOMLSPQ_PIN_BINDING")] : []
 		),
 	],
 	swiftLanguageModes: [.v6]

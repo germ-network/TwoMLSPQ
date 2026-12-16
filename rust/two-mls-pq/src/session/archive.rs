@@ -711,7 +711,7 @@ fn pq_inflight_from_wire(
 
 #[uniffi::export]
 impl TwoMlsPqSession {
-    /// Restore from the two pushed blobs (`ArchiveSink`): the last `core` and the last full
+    /// Restore from the two pushed blobs (`PersistedBlob`): the last `core` and the last full
     /// `checkpoint`. Reconciles in one place — the PQ ratchet trees always come from the
     /// `checkpoint`; identity/classical/meta from whichever of the two has the higher
     /// `state_seq` (a `core` written after a checkpoint is always consistent with it, since
@@ -728,8 +728,8 @@ impl TwoMlsPqSession {
 }
 
 /// Validate a decoded wire and rebuild the live session; shared by `from_archive` and
-/// `restore`. The restored session starts with no sink — attach one with
-/// `install_sink` (which pushes a fresh baseline checkpoint).
+/// `restore`. The restored session starts with persistence disabled — enable it with
+/// `enable_persistence` (which queues a fresh baseline checkpoint).
 ///
 /// `tail` is the blob's append-only section (see the `SESSION_ARCHIVE_VERSION` note),
 /// already normalized to the current shape — empty for a restored v2 archive, lifted via
@@ -1024,9 +1024,9 @@ fn session_from_wire(
             // so a restore cannot reopen them).
             requires_establishment_envelope: wire.requires_establishment_envelope,
             establishment_envelope: wire.establishment_envelope,
-            // Attached post-restore via `install_sink`.
-            sink: None,
-            // Feature B: re-supplied post-restore via `set_pad_target` (mirrors `sink`); the
+            // Enabled post-restore via `enable_persistence`.
+            outbox: crate::Outbox::default(),
+            // Feature B: re-supplied post-restore via `set_pad_target` (mirrors `outbox`); the
             // last-message length resets to 0 (the first side-band seal before any `encrypt` is
             // then unpadded).
             pad_target: None,
@@ -1036,7 +1036,7 @@ fn session_from_wire(
 }
 
 // Legacy whole-blob archive/restore — NOT on the FFI surface (push persistence via
-// `ArchiveSink` + `restore` replaced it; the pull `archive()` was the root of H1). Kept
+// `PersistedBlob` + `restore` replaced it; the pull `archive()` was the root of H1). Kept
 // `pub` for in-crate tests and the archive-decode fuzz target only.
 impl TwoMlsPqSession {
     /// Restore from a single serialised archive (the legacy whole-blob path). Self-contained:
@@ -1276,7 +1276,7 @@ fn combiner_kp_from_wire(wire: archive_wire::WireCombinerKp) -> CombinerKeyPacka
 /// Encode an archive wire struct to bytes: header `[version][suite pair]` + MLS body +
 /// [`archive_wire::ArchiveTail`]. Always writes the current version. Exact-size `Zeroizing`
 /// prealloc so a growing Vec can't strand unwiped secret copies (the returned Vec is itself
-/// unwiped — the `ArchiveSink` sealing obligation covers it).
+/// unwiped — the `PersistedBlob` sealing obligation covers it).
 fn encode_archive(
     suite: &apq::ApqCipherSuite,
     wire: &archive_wire::SessionArchive,
@@ -1375,7 +1375,7 @@ fn reconcile_persisted(
         None => return Ok((ck, ck_tail)),
     };
     // The checkpoint is at least as new: it already carries everything through its seq. The `>=`
-    // (not `>`) is load-bearing: `install_sink` re-pushes a baseline checkpoint at the restored
+    // (not `>`) is load-bearing: `enable_persistence` re-queues a baseline checkpoint at the restored
     // seq WITHOUT bumping, so a checkpoint and a pre-restore core can share a seq — the tie must
     // break toward the checkpoint, which re-encodes the full reconciled state.
     if ck.state_seq >= core.state_seq {

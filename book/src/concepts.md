@@ -51,37 +51,39 @@ and a session holds the client backing its groups (plus the successor client sta
 by a principal rotation) — but those are hidden plumbing, never handed to the app.
 
 The consequence is that persistence is **per-object, not per-client**, and it is
-**push-based**: rather than the app pulling a snapshot when it chooses, each stateful
-object PUSHES its new state to an app-provided sink after every state-advancing mutation.
-The app attaches one `ArchiveSink` per object with `install_sink`, and the object calls
-`persist(seq, kind, bytes)` from inside the mutation. There is no mls-rs-style "restore
+**per-mutation**: rather than the app pulling a snapshot when it chooses, each stateful
+object queues its new state after every state-advancing mutation. The app enables this
+once per object with `enable_persistence` and drains the queued `PersistedBlob { seq,
+kind, bytes }` values with `take_persisted()` after each call (the Swift wrapper does this
+for you, delivering them to the installed `PersistenceSink` before the call returns). It is
+a pull of a queue, not a foreign callback, so Rust never calls a host function pointer. There is no mls-rs-style "restore
 the client and find your groups again" path — you restore an invitation
 (`TwoMlsPqInvitation.restore(archive)`) or a session
 (`TwoMlsPqSession.restore(core, checkpoint)`).
 
-Push, not pull, closes a soundness gap. A pull `archive()` is a *move, not a
+Per-mutation persistence closes a soundness gap. A pull `archive()` is a *move, not a
 copy* — using the live object after snapshotting it, then restoring, rewinds the sender
 ratchet and re-derives AEAD keys/nonces against a real transcript (security review
-finding H1). Pushing after every mutation keeps the persisted state always current
+finding H1). Queueing after every mutation keeps the persisted state always current
 without the app ever holding a stale-yet-live snapshot. The pull getter survives only as
 an in-crate test/fuzz helper, off the FFI.
 
 A session's state splits by **encode cost**: the ML-KEM ratchet trees dominate the encode
 (≈1.2 KB per node) and change only on a PQ operation, while classical mutations are cheap
-and frequent. So a session pushes one of two blob kinds:
+and frequent. So a session queues one of two blob kinds:
 
 - **`Core`** — everything *except* the two ML-KEM trees (identity, both classical group
   snapshots, the PSK ledger, the listen map, a staged rotation, parked frames, meta).
   Written on every *classical* mutation.
 - **`Checkpoint`** — the complete state, *including* the PQ trees. Written on every
-  *PQ-touching* mutation and once at `install_sink`.
+  *PQ-touching* mutation and once at `enable_persistence`.
 
-Each blob is a single atomic push, so the sink needs no cross-object transaction, and
+Each blob is a single atomic write, so the host needs no cross-object transaction, and
 because the PQ trees never change between checkpoints a `Core` is always consistent with
 the latest `Checkpoint`. Restore reconciles the two (PQ halves from the checkpoint, the
 rest by whichever blob has the higher `state_seq`) and **fails closed** if their PQ-epoch
 manifests disagree. An invitation carries no ML-KEM trees, so it is monolithic — it only
-ever pushes a `Checkpoint`.
+ever queues a `Checkpoint`.
 
 Concretely, a session encodes by **enumerating its groups**: each of its (up to four)
 MLS groups is exported per group through the group object and the storage handle captured
