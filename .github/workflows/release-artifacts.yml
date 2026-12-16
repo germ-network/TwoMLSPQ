@@ -101,7 +101,7 @@ jobs:
         if: steps.pinned.outputs.already != 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin
 
       - name: Cache cargo registry
         if: steps.pinned.outputs.already != 'true'

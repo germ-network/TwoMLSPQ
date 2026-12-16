@@ -115,7 +115,7 @@ TreeKEM commits) bridges to `MLKEM768.PrivateKey(seedRepresentation:)`.
 The supported, tested build is the **static** framework-bundle xcframework — the Rust
 staticlib (with the CryptoKit bridge inside) packaged as `.framework` bundles, so the clang
 module map stays framework-scoped. It builds all Apple targets (iOS device arm64 + arm64e,
-iOS simulator arm64 + x86_64, macOS), regenerates the Swift bindings under `bindings/`, and
+iOS simulator arm64, macOS), regenerates the Swift bindings under `bindings/`, and
 prints the SwiftPM checksum as its last line:
 
 ```sh

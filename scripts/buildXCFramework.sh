@@ -2,7 +2,7 @@
 #
 # Static xcframework build. Packages the Rust staticlib (which also embeds the Swift
 # CryptoKit bridge) as static `.framework` bundles: device (arm64 + arm64e), simulator
-# (arm64 + x86_64) and macOS (arm64).
+# (arm64) and macOS (arm64).
 #
 # Framework packaging (rather than `-library … -headers …`) keeps the clang
 # `module.modulemap` INSIDE the framework (`two_mls_pqFFI.framework/Modules/`). A library
@@ -44,9 +44,8 @@ ARM64E_TARGET="arm64e-apple-ios"
 BUILD_FLAGS=(--release --package "$CRATE" --no-default-features --features cryptokit
     --crate-type staticlib,cdylib)
 
-# Stable cross-compile targets: iOS sim (arm64), iOS device, iOS sim (x86_64 — Xcode Cloud),
-# macOS. Shared by rustup target-add and the per-target bridge purge below.
-TARGETS=(aarch64-apple-ios-sim aarch64-apple-ios x86_64-apple-ios aarch64-apple-darwin)
+# Stable cross-compile targets: iOS sim (arm64), iOS device, macOS. Shared by rustup target-add and the per-target bridge purge below.
+TARGETS=(aarch64-apple-ios-sim aarch64-apple-ios aarch64-apple-darwin)
 
 # Swift build-system shim. mls-rs-crypto-cryptokit's build.rs runs a bare `swift build`
 # and then links libcryptokit-bridge.a from the legacy SwiftPM layout
@@ -125,7 +124,6 @@ echo "purge: cargo clean mls-rs-crypto-cryptokit ($ARM64E_TARGET)"
 IPHONEOS_DEPLOYMENT_TARGET=17.0 "$CARGO" rustc "${BUILD_FLAGS[@]}" --target=aarch64-apple-ios
 IPHONEOS_DEPLOYMENT_TARGET=17.0 "$CARGO" "+$NIGHTLY" rustc -Zbuild-std=std,panic_abort \
     "${BUILD_FLAGS[@]}" --target="$ARM64E_TARGET"
-"$CARGO" rustc "${BUILD_FLAGS[@]}" --target=x86_64-apple-ios  # Xcode Cloud may run x86_64
 MACOSX_DEPLOYMENT_TARGET=15.0   "$CARGO" rustc "${BUILD_FLAGS[@]}" --target=aarch64-apple-darwin
 
 # Generate Swift bindings from the device dylib
@@ -201,11 +199,8 @@ lipo -create -output "$FW_DIR/ios-build/${LIB_NAME}.a" \
     "$(slim aarch64-apple-ios)" "$(slim "$ARM64E_TARGET")"
 flat_fw "$FW_DIR/ios-build/${LIB_NAME}.a" "$FW_DIR/ios" "17.0" "iPhoneOS"
 
-# iOS simulator (lipo arm64 + x86_64 — Xcode Cloud may run x86_64)
-mkdir -p "$FW_DIR/sim-build"
-lipo -create -output "$FW_DIR/sim-build/${LIB_NAME}.a" \
-    "$(slim aarch64-apple-ios-sim)" "$(slim x86_64-apple-ios)"
-flat_fw "$FW_DIR/sim-build/${LIB_NAME}.a" "$FW_DIR/sim" "17.0" "iPhoneSimulator"
+# iOS simulator
+flat_fw "$(slim aarch64-apple-ios-sim)" "$FW_DIR/sim" "17.0" "iPhoneSimulator"
 
 # macOS
 versioned_fw "$(slim aarch64-apple-darwin)" "$FW_DIR/macos"
