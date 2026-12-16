@@ -312,11 +312,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             rust/target
-          key: ${{ runner.os }}-cargo-swift-${{ hashFiles('rust/**/Cargo.toml', 'rust/rust-toolchain.toml') }}
+          key: ${{ runner.os }}-cargo-swift-${{ hashFiles('rust/**/Cargo.toml', 'rust/rust-toolchain.toml', 'scripts/buildXCFramework.sh') }}
 
       # Builds all Apple slices, generates bindings/, assembles buildIos/TwoMLSPQ.xcframework.
-      - name: Build dynamic xcframework
-        run: bash scripts/buildIosDynamic.sh
+      - name: Build static xcframework
+        run: bash scripts/buildXCFramework.sh
 
       # The committed binding must match the freshly built binary (uniffi embeds a checksum
       # contract; the binding_contract_version canary guards it). Re-sync, then fail if the

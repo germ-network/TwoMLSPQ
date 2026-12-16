@@ -4,8 +4,8 @@
 import Foundation
 import PackageDescription
 
-// The TwoMLSPQ dynamic xcframework is built from the in-repo Rust workspace
-// (`rust/`) by `scripts/buildIosDynamic.sh`. Two consumption modes:
+// The TwoMLSPQ static xcframework is built from the in-repo Rust workspace
+// (`rust/`) by `scripts/buildXCFramework.sh`. Two consumption modes:
 //   • In-repo dev/CI set TWOMLSPQ_LOCAL_XCFRAMEWORK to consume the LOCAL build
 //     (`buildIos/TwoMLSPQ.xcframework`) — no release needed to test a wire change.
 //   • External consumers (the app resolving a git tag) get the pinned url+checksum,
@@ -20,9 +20,9 @@ import PackageDescription
 // EITHER WAY, keep `Sources/TwoMLSPQBinding/two_mls_pq.swift` re-synced from the SAME build
 // as the binary (uniffi embeds a checksum contract verified at init; the
 // `binding_contract_version()` ↔ `expectedBindingContract` canary guards a mismatch).
-// The packaging stays DYNAMIC so the adopting app can still link the legacy static
-// MLSrs alongside it (avoids the `_rust_eh_personality` dup-symbol + modulemap
-// collision) — a static xcframework is a later step, once the app drops legacy.
+// The packaging is STATIC: each binary that imports TwoMLSPQ (app, extension) links its own
+// copy, and no other Rust staticlib may share that binary (Rust std's symbols would collide).
+// Releases up to and including the pinned one below are DYNAMIC; the package links either.
 let twoMLSPQrs: Target =
 	ProcessInfo.processInfo.environment["TWOMLSPQ_LOCAL_XCFRAMEWORK"] != nil
 	? .binaryTarget(name: "TwoMLSPQrs", path: "buildIos/TwoMLSPQ.xcframework")
