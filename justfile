@@ -33,17 +33,17 @@ bench-pq:
     cd rust && cargo bench -p two-mls-pq --features "benchmark_util cryptokit"
 
 # Debug-build the binding into repo-root bindings/ (dev convenience; the released binding
-# comes from scripts/buildIosDynamic.sh, not this).
+# comes from scripts/buildXCFramework.sh, not this).
 bindgen:
     cd rust && cargo build --package two-mls-pq --features cryptokit
     cd rust && cargo run --package uniffi-bindgen -- generate \
         target/debug/libtwo_mls_pq.dylib \
         --library --language swift --out-dir ../bindings
 
-# The supported iOS build: dynamic framework-bundle xcframework (writes buildIos/ + bindings/
-# at the repo root, builds cargo from rust/). See scripts/buildIosDynamic.sh.
+# The supported iOS build: static framework-bundle xcframework (writes buildIos/ + bindings/
+# at the repo root, builds cargo from rust/). See scripts/buildXCFramework.sh.
 build-ios:
-    bash scripts/buildIosDynamic.sh
+    bash scripts/buildXCFramework.sh
 
 # Local build-and-test loop (macOS 26): build the xcframework, re-sync the vendored binding,
 # and run the Swift tests against the LOCAL build — no release needed. Extra args pass through

@@ -146,17 +146,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check licenses and advisories
-        uses: EmbarkStudios/cargo-deny-action@v2
+      # A prebuilt binary rather than cargo-deny-action, whose Docker Hub pull gets
+      # rate-limited on shared runners.
+      - uses: taiki-e/install-action@v2
         with:
-          # Point cargo-deny at the relocated workspace via the action's own input (it also
-          # reads deny.toml from the manifest's directory, rust/). Do NOT also pass
-          # --manifest-path in `arguments` — the action adds its own, and cargo-deny rejects
-          # the flag twice.
-          manifest-path: rust/Cargo.toml
-          arguments: --all-features
-          command: check
-          command-arguments: "licenses advisories sources"
+          tool: cargo-deny
+
+      - name: Check licenses and advisories
+        working-directory: rust
+        run: cargo deny --all-features check licenses advisories sources
 
   test:
     name: Test
@@ -312,11 +310,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             rust/target
-          key: ${{ runner.os }}-cargo-swift-${{ hashFiles('rust/**/Cargo.toml', 'rust/rust-toolchain.toml') }}
+          key: ${{ runner.os }}-cargo-swift-${{ hashFiles('rust/**/Cargo.toml', 'rust/rust-toolchain.toml', 'scripts/buildXCFramework.sh') }}
 
       # Builds all Apple slices, generates bindings/, assembles buildIos/TwoMLSPQ.xcframework.
-      - name: Build dynamic xcframework
-        run: bash scripts/buildIosDynamic.sh
+      - name: Build static xcframework
+        run: bash scripts/buildXCFramework.sh
 
       # The committed binding must match the freshly built binary (uniffi embeds a checksum
       # contract; the binding_contract_version canary guards it). Re-sync, then fail if the

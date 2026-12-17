@@ -33,7 +33,7 @@ Sources/TwoMLSPQ/        Hand-written Swift wrapper (the vended library)
 Sources/TwoMLSPQBinding/ Vendored UniFFI binding (two_mls_pq.swift) — re-synced from bindings/
 Tests/                   Swift tests
 book/                    mdBook guide + API reference
-scripts/                 iOS build tooling (buildIosDynamic.sh)
+scripts/                 iOS build tooling (buildXCFramework.sh)
 rust/                    Cargo workspace (the terminal dependency):
   apq/                   APQ Combiner layer (the {classical, pq} group pair, APQ-PSK, establishment)
   two-mls-pq/            Core library (session orchestration, wire format, UniFFI surface)
@@ -112,15 +112,20 @@ TreeKEM commits) bridges to `MLKEM768.PrivateKey(seedRepresentation:)`.
 
 ## iOS XCFramework
 
-The supported, tested build is the **dynamic** framework-bundle xcframework — a cdylib
-packaged as `.framework` bundles so TwoMLSPQ can coexist in one app with the legacy
-classical static MLSrs library. It builds all Apple targets (iOS device, iOS simulator
-arm64 + x86_64, macOS), regenerates the Swift bindings under `bindings/`, and prints the
-SwiftPM checksum as its last line:
+The supported, tested build is the **static** framework-bundle xcframework — the Rust
+staticlib (with the CryptoKit bridge inside) packaged as `.framework` bundles, so the clang
+module map stays framework-scoped. It builds all Apple targets (iOS device arm64 + arm64e,
+iOS simulator arm64, macOS), regenerates the Swift bindings under `bindings/`, and
+prints the SwiftPM checksum as its last line:
 
 ```sh
-bash scripts/buildIosDynamic.sh
+bash scripts/buildXCFramework.sh
 ```
+
+arm64e has no prebuilt Rust std, so that one target builds with a pinned nightly and
+`-Zbuild-std` (the pin lives in the script, which installs it with `rust-src`). Being
+static, the app and each extension link their own copy, and no other Rust staticlib can
+be linked alongside it.
 
 The script runs cargo from `rust/` but writes its outputs — `buildIos/TwoMLSPQ.xcframework`
 (and `.zip`) plus `bindings/two_mls_pq.swift` and `bindings/two_mls_pqFFI.h` — to the repo
@@ -142,7 +147,7 @@ waits on a release:
 The loop that replaces release-to-test:
 
 ```sh
-bash scripts/buildIosDynamic.sh                       # build the local xcframework + bindings
+bash scripts/buildXCFramework.sh                      # build the local xcframework + bindings
 cp bindings/two_mls_pq.swift Sources/TwoMLSPQBinding/ # re-sync the vendored binding in-tree
 TWOMLSPQ_LOCAL_XCFRAMEWORK=1 swift test               # build + test against the local build
 ```

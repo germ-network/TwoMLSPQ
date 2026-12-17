@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Local build loop — the thing that REPLACES publish-a-release-to-test. Builds the dynamic
+# Local build loop — the thing that REPLACES publish-a-release-to-test. Builds the static
 # xcframework from the in-repo Rust workspace, re-syncs the vendored Swift binding from that
 # SAME build, and compiles the library against the local framework (no release, no checksum
 # wait). Requires a macOS 26 host + Xcode toolchain (cryptokit ML-KEM-768).
@@ -16,7 +16,7 @@ cd "$ROOT"
 
 # 1. Build the local xcframework (writes buildIos/ + bindings/ at the repo root; installs the
 #    required rust targets itself).
-bash scripts/buildIosDynamic.sh
+bash scripts/buildXCFramework.sh
 
 # 2. Re-sync the vendored binding from the SAME build. uniffi embeds a checksum contract and
 #    the binding_contract_version canary compares against the linked binary, so the binding

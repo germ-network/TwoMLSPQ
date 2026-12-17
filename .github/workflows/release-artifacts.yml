@@ -27,7 +27,7 @@ name: Release artifacts
 # published artifacts could distinguish "the Rust binary changed" from "we rebuilt the same
 # source on a different day", and consumers re-downloaded it either way.
 #
-# So buildIosDynamic.sh now produces a deterministic archive, and the "Reuse the published
+# So buildXCFramework.sh now produces a deterministic archive, and the "Reuse the published
 # binary" step below skips pin+upload when this build's checksum equals the one Package.swift
 # already pins. The checksum becomes the binary's identity, moving only when the binary moves.
 #
@@ -101,7 +101,7 @@ jobs:
         if: steps.pinned.outputs.already != 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin
 
       - name: Cache cargo registry
         if: steps.pinned.outputs.already != 'true'
@@ -111,14 +111,14 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             rust/target
-          key: ${{ runner.os }}-cargo-release-${{ hashFiles('rust/**/Cargo.toml', 'rust/rust-toolchain.toml') }}
+          key: ${{ runner.os }}-cargo-release-${{ hashFiles('rust/**/Cargo.toml', 'rust/rust-toolchain.toml', 'scripts/buildXCFramework.sh') }}
 
-      # The shipped configuration: CryptoKit backing both halves, dynamic framework bundles
-      # (see the script header for why dynamic + framework). Writes buildIos/ + bindings/ at
+      # The shipped configuration: CryptoKit backing both halves, static framework bundles
+      # (see the script header for why framework packaging). Writes buildIos/ + bindings/ at
       # the repo root.
       - name: Build XCFramework (cryptokit)
         if: steps.pinned.outputs.already != 'true'
-        run: ./scripts/buildIosDynamic.sh
+        run: ./scripts/buildXCFramework.sh
 
       - name: Compute SwiftPM checksum
         id: checksum

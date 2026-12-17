@@ -1,22 +1,20 @@
 #!/usr/bin/env bash
 #
-# Dynamic framework-bundle build. Produces a dynamic (cdylib) xcframework packaged as
-# `.framework` bundles so TwoMLSPQ can coexist in one app with the legacy classical
-# static MLSrs lib. Two independent reasons both require this shape:
+# Static xcframework build. Packages the Rust staticlib (which also embeds the Swift
+# CryptoKit bridge) as static `.framework` bundles: device (arm64 + arm64e), simulator
+# (arm64) and macOS (arm64).
 #
-#   1. dynamic (cdylib) keeps Rust std's symbols internal — avoids the
-#      `duplicate symbol _rust_eh_personality` link error (a cdylib exports 0).
-#   2. framework packaging keeps the clang `module.modulemap` INSIDE the framework
-#      (`two_mls_pqFFI.framework/Modules/`), not in the shared build `include/` dir.
-#      A `-library … -headers …` xcframework dumps `module.modulemap` into `include/`,
-#      which collides with the other uniffi xcframework:
-#      "Multiple commands produce …/include/module.modulemap".
+# Framework packaging (rather than `-library … -headers …`) keeps the clang
+# `module.modulemap` INSIDE the framework (`two_mls_pqFFI.framework/Modules/`). A library
+# xcframework dumps it into the shared build `include/` dir, where it collides with any
+# other xcframework that does the same ("Multiple commands produce …/include/module.modulemap").
+#
+# Static means the app and each extension that imports TwoMLSPQ link their own copy of the
+# Rust code, and that no other Rust staticlib may be linked into the same binary (Rust std's
+# symbols, e.g. `_rust_eh_personality`, would collide).
 #
 # The framework + clang module is named `two_mls_pqFFI` (matches the generated Swift's
 # `import two_mls_pqFFI`); the xcframework wrapper is `TwoMLSPQ.xcframework`.
-#
-# Full validation = consume this xcframework from AbstractTwoMLS and build a real
-# device/archive (embedded-framework code-signing). See ROADMAP Phase 0.3/0.4.
 set -euo pipefail
 
 # Repo root (this script lives in scripts/) and the Rust workspace subdir. cargo/rustup run
@@ -25,25 +23,29 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORKSPACE="$ROOT/rust"
 
-CARGO="$HOME/.cargo/bin/cargo"
-RUSTUP="$HOME/.cargo/bin/rustup"
+CARGO="$(command -v cargo)"
+RUSTUP="$(command -v rustup)"
 CRATE="two-mls-pq"
-LIB_NAME="libtwo_mls_pq"              # cargo output: <LIB_NAME>.dylib
+LIB_NAME="libtwo_mls_pq"              # cargo output: <LIB_NAME>.a (+ .dylib, used for bindgen)
 MODULE="two_mls_pqFFI"               # framework + clang module name
 FRAMEWORK="TwoMLSPQ"                 # xcframework name
 BINDINGS_DIR="$ROOT/bindings"
 BUILD_DIR="$ROOT/buildIos"
 FW_DIR="$BUILD_DIR/frameworks"
-INSTALL_NAME="@rpath/${MODULE}.framework/${MODULE}"
 
-# Real ML-KEM-768 (AWS-LC) — the PQ half the coexistence check exercises.
-BUILD_FLAGS=(--release --package "$CRATE" --no-default-features --features cryptokit)
+# arm64e is a tier-3 target with no prebuilt std, so it alone builds with a pinned nightly
+# and -Zbuild-std. Everything else uses rust/rust-toolchain.toml (stable).
+NIGHTLY="nightly-2026-12-16"
+ARM64E_TARGET="arm64e-apple-ios"
 
-# Cross-compile targets: iOS sim (arm64), iOS device, iOS sim (x86_64 — XCode Cloud), macOS.
-# Single source of truth, shared by rustup target-add and the per-target bridge purge below.
-# The four `cargo build` invocations stay spelled out because each carries its own
-# deployment-target env var, but they must cover exactly these triples.
-TARGETS=(aarch64-apple-ios-sim aarch64-apple-ios x86_64-apple-ios aarch64-apple-darwin)
+# `cargo rustc --crate-type` drops the manifest's `rlib`: with an rlib among the outputs,
+# rustc embeds LLVM bitcode in the staticlib and keeps every upstream object beside the LTO
+# result, which made each slice ~50 MB.
+BUILD_FLAGS=(--release --package "$CRATE" --no-default-features --features cryptokit
+    --crate-type staticlib,cdylib)
+
+# Stable cross-compile targets: iOS sim (arm64), iOS device, macOS. Shared by rustup target-add and the per-target bridge purge below.
+TARGETS=(aarch64-apple-ios-sim aarch64-apple-ios aarch64-apple-darwin)
 
 # Swift build-system shim. mls-rs-crypto-cryptokit's build.rs runs a bare `swift build`
 # and then links libcryptokit-bridge.a from the legacy SwiftPM layout
@@ -68,13 +70,13 @@ chmod +x "$SHIM_DIR/swift"
 export PATH="$SHIM_DIR:$PATH"
 
 # From here, run inside the Rust workspace so cargo/rustup discover rust/.cargo/config.toml,
-# rust/rust-toolchain.toml, and rust/target/. The `target/…` dylib paths below resolve to
+# rust/rust-toolchain.toml, and rust/target/. The `target/…` paths below resolve to
 # rust/target relative to this cwd, while BINDINGS_DIR/BUILD_DIR stay absolute at the repo
 # root, so the generated bindings and xcframework land where the Swift package consumes them.
 cd "$WORKSPACE"
 
-# Ensure all required targets are installed
 "$RUSTUP" target add "${TARGETS[@]}" || true
+"$RUSTUP" toolchain install "$NIGHTLY" --profile minimal --component rust-src
 
 # Clean intermediates only. The published artifacts ($FRAMEWORK.xcframework + .zip)
 # are NOT removed here: downstream consumes buildIos/TwoMLSPQ.xcframework directly
@@ -114,12 +116,15 @@ for triple in "${TARGETS[@]}"; do
     echo "purge: cargo clean mls-rs-crypto-cryptokit ($triple)"
     "$CARGO" clean -p mls-rs-crypto-cryptokit --release --target "$triple" || true
 done
+echo "purge: cargo clean mls-rs-crypto-cryptokit ($ARM64E_TARGET)"
+"$CARGO" "+$NIGHTLY" clean -p mls-rs-crypto-cryptokit --release --target "$ARM64E_TARGET" || true
 
-# Release cdylib builds (iOS device + simulator + macOS).
-"$CARGO" build "${BUILD_FLAGS[@]}" --target=aarch64-apple-ios-sim
-IPHONEOS_DEPLOYMENT_TARGET=17.0 "$CARGO" build "${BUILD_FLAGS[@]}" --target=aarch64-apple-ios
-"$CARGO" build "${BUILD_FLAGS[@]}" --target=x86_64-apple-ios  # XCode Cloud runs x86_64
-MACOSX_DEPLOYMENT_TARGET=15.0   "$CARGO" build "${BUILD_FLAGS[@]}" --target=aarch64-apple-darwin
+# Release builds. Each produces both the staticlib (packaged) and the cdylib (bindgen input).
+"$CARGO" rustc "${BUILD_FLAGS[@]}" --target=aarch64-apple-ios-sim
+IPHONEOS_DEPLOYMENT_TARGET=17.0 "$CARGO" rustc "${BUILD_FLAGS[@]}" --target=aarch64-apple-ios
+IPHONEOS_DEPLOYMENT_TARGET=17.0 "$CARGO" "+$NIGHTLY" rustc -Zbuild-std=std,panic_abort \
+    "${BUILD_FLAGS[@]}" --target="$ARM64E_TARGET"
+MACOSX_DEPLOYMENT_TARGET=15.0   "$CARGO" rustc "${BUILD_FLAGS[@]}" --target=aarch64-apple-darwin
 
 # Generate Swift bindings from the device dylib
 "$CARGO" run -p uniffi-bindgen --bin uniffi-bindgen \
@@ -153,23 +158,31 @@ cat <<EOF
 EOF
 }
 
-# Flat framework (iOS device / simulator).  $1 dylib  $2 dest-parent  $3 minOS  $4 platform
+# The profile's `strip = "symbols"` is a link step a staticlib never has, so drop the debug
+# info (mostly std's) here. ZERO_AR_DATE keeps the rewritten archive byte-reproducible.
+#   $1 triple  ->  prints the stripped archive's path
+slim() {
+  local out="$FW_DIR/slim/$1/${LIB_NAME}.a"
+  mkdir -p "$(dirname "$out")"
+  ZERO_AR_DATE=1 xcrun strip -S -o "$out" "target/$1/release/${LIB_NAME}.a"
+  printf '%s\n' "$out"
+}
+
+# Flat static framework (iOS device / simulator).  $1 lib  $2 dest-parent  $3 minOS  $4 platform
 flat_fw() {
-  local dylib="$1" dir="$2/${MODULE}.framework"
+  local lib="$1" dir="$2/${MODULE}.framework"
   mkdir -p "$dir/Headers" "$dir/Modules"
-  cp "$dylib" "$dir/${MODULE}"
-  install_name_tool -id "$INSTALL_NAME" "$dir/${MODULE}"
+  cp "$lib" "$dir/${MODULE}"
   cp "$BINDINGS_DIR/${MODULE}.h" "$dir/Headers/"
   printf '%s\n' "$MODMAP" > "$dir/Modules/module.modulemap"
   make_plist "$3" "$4" > "$dir/Info.plist"
 }
 
-# Versioned framework (macOS).  $1 dylib  $2 dest-parent
+# Versioned static framework (macOS).  $1 lib  $2 dest-parent
 versioned_fw() {
-  local dylib="$1" base="$2/${MODULE}.framework" V="$2/${MODULE}.framework/Versions/A"
+  local lib="$1" base="$2/${MODULE}.framework" V="$2/${MODULE}.framework/Versions/A"
   mkdir -p "$V/Headers" "$V/Modules" "$V/Resources"
-  cp "$dylib" "$V/${MODULE}"
-  install_name_tool -id "$INSTALL_NAME" "$V/${MODULE}"
+  cp "$lib" "$V/${MODULE}"
   cp "$BINDINGS_DIR/${MODULE}.h" "$V/Headers/"
   printf '%s\n' "$MODMAP" > "$V/Modules/module.modulemap"
   make_plist "15.0" "MacOSX" > "$V/Resources/Info.plist"
@@ -180,19 +193,17 @@ versioned_fw() {
   ln -sf Versions/Current/Resources "$base/Resources"
 }
 
-# iOS device
-flat_fw "target/aarch64-apple-ios/release/${LIB_NAME}.dylib" "$FW_DIR/ios" "17.0" "iPhoneOS"
+# iOS device (lipo arm64 + arm64e)
+mkdir -p "$FW_DIR/ios-build"
+lipo -create -output "$FW_DIR/ios-build/${LIB_NAME}.a" \
+    "$(slim aarch64-apple-ios)" "$(slim "$ARM64E_TARGET")"
+flat_fw "$FW_DIR/ios-build/${LIB_NAME}.a" "$FW_DIR/ios" "17.0" "iPhoneOS"
 
-# iOS simulator (lipo arm64 + x86_64 — XCode Cloud runs x86_64)
-# https://forums.developer.apple.com/forums/thread/711294?answerId=722588022#722588022
-mkdir -p "$FW_DIR/sim-build"
-lipo -create -output "$FW_DIR/sim-build/${LIB_NAME}.dylib" \
-    "target/aarch64-apple-ios-sim/release/${LIB_NAME}.dylib" \
-    "target/x86_64-apple-ios/release/${LIB_NAME}.dylib"
-flat_fw "$FW_DIR/sim-build/${LIB_NAME}.dylib" "$FW_DIR/sim" "17.0" "iPhoneSimulator"
+# iOS simulator
+flat_fw "$(slim aarch64-apple-ios-sim)" "$FW_DIR/sim" "17.0" "iPhoneSimulator"
 
 # macOS
-versioned_fw "target/aarch64-apple-darwin/release/${LIB_NAME}.dylib" "$FW_DIR/macos"
+versioned_fw "$(slim aarch64-apple-darwin)" "$FW_DIR/macos"
 
 # Assemble + zip in the staging dir, then swap into place only on success, so a
 # failed run never destroys the previously published artifact.
@@ -206,7 +217,7 @@ xcodebuild -create-xcframework \
 # binary" step). Identical inputs must produce a byte-identical zip, so the checksum
 # becomes the binary's true identity: a release that changed only Swift recomputes the
 # checksum it already pins, and the workflow can then reuse the published asset instead
-# of republishing ~2.4 MB of unchanged binary under a new url. Three sources of noise:
+# of republishing an unchanged binary under a new url. Three sources of noise:
 #
 #   * mtimes      — the zip central directory stores them, and a rebuild's files are
 #                   always freshly stamped. Normalized to a fixed epoch (1980-01-01, the
@@ -216,11 +227,11 @@ xcodebuild -create-xcframework \
 #   * extra attrs — `-X` drops uid/gid and Finder metadata.
 #
 # This makes the ARCHIVE step deterministic. Whether the whole build is depends on the
-# compiler output too (the dylibs embed absolute source paths for panic locations, which
-# are stable within a CI runner but differ from a dev machine). That is fine: the reuse
-# decision compares checksums, so residual nondeterminism costs a redundant publish, never
-# a wrong one. -y still preserves the macOS versioned framework's symlinks (Versions/
-# Current, etc.) instead of dereferencing them into duplicated content.
+# compiler output too (the libraries embed absolute source paths for panic locations, which
+# are stable within a CI runner but differ from a dev machine). That is fine: the reuse decision compares checksums, so residual
+# nondeterminism costs a redundant publish, never a wrong one. -y still preserves the macOS
+# versioned framework's symlinks (Versions/Current, etc.) instead of dereferencing them into
+# duplicated content.
 (
     cd "$STAGE_DIR"
     find "$FRAMEWORK.xcframework" -exec touch -h -t 198001010000 {} +
