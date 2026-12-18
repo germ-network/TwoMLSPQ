@@ -1535,8 +1535,25 @@ mod tests {
         );
     }
 
+    /// With no tail after the body, the version byte alone decides: only 2, 3 and 4 are
+    /// accepted.
+    #[test]
+    fn restore_rejects_unknown_versions() {
+        let row = established_initiator();
+        let v2 = as_v2(&row.checkpoint);
+        assert_ok!(row.restore_checkpoint_edited(|checkpoint| *checkpoint = v2.clone()));
+        for version in [0u8, 1, 5, 0xFB] {
+            let mut bytes = v2.clone();
+            bytes[0] = version;
+            assert_err!(
+                row.restore_checkpoint_edited(|checkpoint| *checkpoint = bytes),
+                TwoMlsPqError::ArchiveInvalid
+            );
+        }
+    }
+
     /// The version byte is pinned: raising it is legal only with a real layout change, and
-    /// every release's stored rows (v2, v3, v4) keep restoring.
+    /// every release's stored rows (v3, v4) keep restoring.
     #[test]
     fn session_archive_version_is_pinned() {
         assert_eq!(SESSION_ARCHIVE_VERSION, 4);
@@ -1548,6 +1565,49 @@ mod tests {
             assert_ok!(row.restore());
         }
         assert_eq!(versions, [3, 4].into_iter().collect());
+    }
+
+    /// The archive minus the in-flight PQ ephemeral: the bootstrap secret alone (the public KP
+    /// bytes already consumed) is the legitimate mid-A.3 window and restores.
+    #[test]
+    fn restore_admits_bootstrap_secret_without_public_kp() {
+        let row = test_fixtures::rust_migration("bare-initiator");
+        let window = rewrite_body(&row.checkpoint, |wire| wire.bootstrap_kp = None);
+        assert_ok!(row.restore_checkpoint_edited(|checkpoint| *checkpoint = window));
+    }
+
+    /// A wedged PQ side-band is archived in the tail and carried by the export, not refused.
+    #[cfg(feature = "cryptokit")]
+    #[test]
+    fn restore_carries_pq_wedged_into_the_export() {
+        use super::super::migration::SessionMigrationPqWedgeKind;
+
+        let row = established_initiator();
+        let export = assert_ok!(assert_ok!(row.restore()).migration_export());
+        assert!(export
+            .deployed_state
+            .is_none_or(|deployed| deployed.pq_wedged.is_none()));
+
+        let mut wedged = row.checkpoint.clone();
+        {
+            let mut rest = &row.checkpoint[HEADER_LEN..];
+            let wire = assert_ok!(SessionArchive::mls_decode(&mut rest));
+            let mut tail = assert_ok!(ArchiveTail::mls_decode(&mut rest));
+            tail.pq_wedged = Some(0);
+            wedged.truncate(HEADER_LEN);
+            assert_ok!(wire.mls_encode(&mut wedged));
+            assert_ok!(tail.mls_encode(&mut wedged));
+        }
+        let export = assert_ok!(assert_ok!(
+            row.restore_checkpoint_edited(|checkpoint| *checkpoint = wedged)
+        )
+        .migration_export());
+        assert!(matches!(
+            export
+                .deployed_state
+                .and_then(|deployed| deployed.pq_wedged),
+            Some(SessionMigrationPqWedgeKind::Bootstrap)
+        ));
     }
 
     /// The checkpoint relabelled v2: the same body with no tail.

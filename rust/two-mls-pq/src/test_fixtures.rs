@@ -79,7 +79,7 @@ pub(crate) fn scenario(path: &str, name: &str) -> Row {
     )
 }
 
-/// A row the migration unit tests used to build live (`established-initiator`, …).
+/// A Rust-written row in a named state (`established-initiator`, …).
 pub(crate) fn rust_migration(state: &str) -> Row {
     let directory = root().join("v0.21.0/rust-migration").join(state);
     Row {

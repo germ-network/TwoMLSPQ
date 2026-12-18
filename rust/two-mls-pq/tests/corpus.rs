@@ -38,6 +38,8 @@ struct SessionRow {
     checkpoint: Vec<u8>,
     /// What the writing release reported as `sendGroupId`, where it recorded one.
     send_group_id: Option<Vec<u8>>,
+    /// False for a row that is meant to fail `migration_export`.
+    exports: bool,
 }
 
 impl SessionRow {
@@ -62,6 +64,7 @@ fn session_row(path: &Path, label: String, send_group_id: Option<Vec<u8>>) -> Re
         core,
         checkpoint: bytes(field(&row, "checkpoint")?)?,
         send_group_id,
+        exports: true,
     })
 }
 
@@ -138,6 +141,16 @@ fn session_rows() -> Res<Vec<SessionRow>> {
             )?);
         }
     }
+    for state in strings(field(&index, "rustMigration")?)? {
+        let directory = root.join("v0.21.0/rust-migration").join(&state);
+        rows.push(SessionRow {
+            label: format!("v0.21.0/rust-migration/{state}"),
+            core: Some(std::fs::read(directory.join("core.bin"))?),
+            checkpoint: std::fs::read(directory.join("checkpoint.bin"))?,
+            send_group_id: None,
+            exports: state != "initial-return-kp-impossible",
+        });
+    }
     let stale = field(&index, "stale")?.as_str().ok_or("stale")?;
     rows.push(session_row(
         &root.join("v0.21.0").join(stale).join("fresh.json"),
@@ -209,11 +222,17 @@ fn every_session_row_restores() -> Res {
 #[cfg(feature = "cryptokit")]
 #[test]
 fn every_session_row_exports() -> Res {
+    let mut refused = 0;
     for row in session_rows()? {
-        row.restore()?
-            .migration_export()
-            .map_err(|error| format!("{}: {error:?}", row.label))?;
+        let export = row.restore()?.migration_export();
+        if row.exports {
+            export.map_err(|error| format!("{}: {error:?}", row.label))?;
+        } else {
+            assert!(export.is_err(), "{} exported", row.label);
+            refused += 1;
+        }
     }
+    assert_eq!(refused, 1);
     Ok(())
 }
 

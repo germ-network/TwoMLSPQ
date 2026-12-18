@@ -2032,8 +2032,18 @@ mod tests {
     #[cfg(feature = "cryptokit")]
     #[test]
     fn test_migration_export_pre_establishment_initiator_with_payload() {
-        let session = assert_ok!(test_fixtures::rust_migration("initiator-with-payload").restore());
-        let export = assert_ok!(session.migration_export());
+        let row = test_fixtures::rust_migration("initiator-with-payload");
+        let export = assert_ok!(assert_ok!(row.restore()).migration_export());
+        // `identity_kp` picked the RETAINED return KP, not a fresh mint: the exported bare KP
+        // is stored in the row and is the same on every export.
+        let kp = &export.identity.classical_key_package;
+        assert!(row.checkpoint.windows(kp.len()).any(|w| w == kp.as_slice()));
+        assert_eq!(
+            *kp,
+            assert_ok!(assert_ok!(row.restore()).migration_export())
+                .identity
+                .classical_key_package
+        );
         assert!(export.recv_group.is_none());
         assert_eq!(
             export.initial_app_payload.as_deref(),
@@ -2111,7 +2121,7 @@ mod tests {
         let send_gid = assert_some!(assert_ok!(row.restore()).send_group_id())
             .classical
             .bytes;
-        assert_ok!(assert_ok!(row.restore()).migration_export());
+        assert_ok!(assert_ok!(row.restore_checkpoint_edited(|_| {})).migration_export());
 
         let at = group_context_suite_offset(
             &row.checkpoint,
@@ -2136,6 +2146,7 @@ mod tests {
             .pq
             .bytes;
         assert!(!send_gid.is_empty());
+        assert_ok!(row.restore_checkpoint_edited(|_| {}));
 
         let at = group_context_suite_offset(
             &row.checkpoint,
@@ -2158,8 +2169,10 @@ mod tests {
             "BornDedicatedMigrationTests/testMigratedBornDedicatedAcceptorKeepsMessagingAndCommittingWithRustPeer",
             "bob",
         );
-        let custody =
-            assert_some!(assert_ok!(assert_ok!(row.restore()).migration_export()).pq_leaf_custody);
+        let custody = assert_some!(
+            assert_ok!(assert_ok!(row.restore_checkpoint_edited(|_| {})).migration_export())
+                .pq_leaf_custody
+        );
         // Stored in the CryptoKit raw‖public form.
         let signer = [custody.pq_signing_key, custody.pq_signature_key].concat();
         assert_eq!(signer.len(), 64);
@@ -2179,7 +2192,7 @@ mod tests {
         assert!(assert_some!(export.deployed_state).no_custody.recv_pq);
     }
 
-    /// Writes the five states the tests above build, as the bytes `restore` reads, into
+    /// Writes the `rust-migration` states, as the bytes `restore` reads, into
     /// `$TWOMLSPQ_RECORD_RUST_CORPUS/<state>/{checkpoint,core}.bin`.
     #[cfg(feature = "cryptokit")]
     #[test]
