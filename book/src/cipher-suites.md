@@ -97,7 +97,6 @@ pinned suite. See [group rules](./group-rules.md) (rule 7) and
 |------|---------|
 | `cryptokit` | Apple CryptoKit backs **both halves** (classical suites + native ML-KEM-768, FIPS 203). macOS 26 / iOS 26+ only. The shipped configuration. |
 | `awslc` | aws-lc backs both halves. Portable (Linux CI runs the full suite with it) and wire-compatible with `cryptokit`. |
-| `benchmark_util` | Gates the `benches/*` targets and their fixtures. |
 
 Exactly one provider feature must be selected — there is **no default**, and a build
 with neither fails with an explicit `compile_error!`. When both are enabled

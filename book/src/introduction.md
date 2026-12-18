@@ -26,7 +26,7 @@ stored row ──restore──▶ TwoMlsPqSession / TwoMlsPqInvitation ──mig
 - **Nothing else** — no establishment, sending, receiving, rotation or persistence. The exported
   FFI is the small allowlist in the [API Reference](./api-reference.md).
 
-The Swift package has two library modules. `TwoMLSPQ` wraps the readers (`PQSession`,
+The Swift package has two library modules (plus the binding-free `TwoMLSPQTypes` that `TwoMLSPQ` re-exports). `TwoMLSPQ` wraps the readers (`PQSession`,
 `PQInvitation`) and maps backend errors to `SessionError`. `TwoMLSPQMigrate` mints the native
 engine's state from an export; it depends on twomlspq-swift, swift-mls and swift-secret-bytes.
 

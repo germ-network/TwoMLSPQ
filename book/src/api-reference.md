@@ -36,11 +36,11 @@ message instead of mis-reading an export buffer.
 
 | Declaration | Purpose |
 |---|---|
-| `PQSession.Persisted` | The two stored slots of a session row (`core`, `checkpoint`). |
+| `PQSession.Persisted` | The two stored slots of a session row (`core`, `checkpoint`), built with `init(core:checkpoint:)`. |
 | `PQSession.init(persisted:)` | Restore a row. |
 | `PQSession.localSessionId` | The id a row is keyed by. |
 | `PQSession.migrationExport()` | Export a restored session. |
-| `PQInvitationArchive` | The bytes a stored invitation row holds. |
+| `PQInvitationArchive` | The bytes a stored invitation row holds, built with `init(bytes:)`. `PQInvitation.Persisted` is its typealias. |
 | `PQInvitation.init(persisted:)` | Restore an invitation row. |
 | `PQInvitation.migrationExport()` | Export a restored invitation. |
 
@@ -60,7 +60,8 @@ change. mls-rs error types never cross the FFI boundary. The wrapper translates 
   from storage and export again. Retryable.
 - `SessionNotReady` → `.sequenceViolation`.
 - `UnsupportedCipherSuite`, `CipherSuiteMismatch`, `InvalidKeyPackage` and the rest map to the
-  `SessionError` code of the same name. The mapping is exhaustive (no `default`), so adding a case
+  `SessionError` code of the same name, except `PskBinding` → `.internalError`, `PqNotAvailable` →
+  `.pqUnavailable` and `RemoteIdentityMismatch` → `.identityMismatch`. The mapping is exhaustive (no `default`), so adding a case
   to the binding fails compilation in `SessionErrorBridge.swift`.
 
 `ErrorContractTests` pins the restore and export mappings.

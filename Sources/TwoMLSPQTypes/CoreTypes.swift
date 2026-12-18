@@ -7,11 +7,8 @@
 //  `TwoMLSPQ` module) so this package carries no dependency on the abstract shim protocols.
 //  The `AbstractTwoMLS` package's protocols reference these via `import TwoMLSPQ`.
 //
-//  Note: digests and routing ids cross this surface as opaque, self-describing `Data` (see
-//  PQDigest.swift). They are still load-bearing crypto vocabulary — the proposal digest's
-//  33-byte tagged form is signed into the cross-party agent handoff — but the bytes were always
-//  the contract, not the Swift type, so this package vends bytes and owns their kind tags.
-//  That is what lets a suite change ship from here alone.
+//  Note: digests and routing ids cross this surface as opaque, self-describing `Data`: the
+//  bytes are the contract, not the Swift type.
 //
 
 import Foundation
@@ -92,13 +89,11 @@ public enum HeaderDecryptResult {
 /// silently break replay-forward routing (the token keys the invitation's forward table).
 /// No public initializer: only a backend mints one.
 public struct WelcomeToken: Sendable, Equatable, Hashable {
-	/// The underlying digest, tagged (`PQDigest`) — readable (e.g. as a storage key), not
+	/// The underlying tagged digest — readable (e.g. as a storage key), not
 	/// forgeable into a token from outside the package. These are also the bytes handed to the
 	/// FFI as the opaque spawn token.
 	public let digest: Data
 
 	/// `package` so the backend adapter and in-package tests mint tokens; the app can't.
-	/// Derive the digest with `PQDigest.over(_:)` — a hand-rolled hash produces a token the
-	/// crate's forward table will not match.
 	package init(_ digest: Data) { self.digest = digest }
 }
