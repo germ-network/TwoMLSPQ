@@ -27,7 +27,7 @@ final class InvitationMigrationTests: XCTestCase {
 			classicalProvider: Corpus.classicalProvider, pqProvider: Corpus.pqProvider)
 	}
 
-	// MARK: AC1 — open
+	// MARK: open
 
 	func testMigratedInvitationOpensSameEnvelope() throws {
 		let capture = try Corpus.capture(self)
@@ -56,7 +56,7 @@ final class InvitationMigrationTests: XCTestCase {
 		XCTAssertEqual(try nativeKP.pq.mlsEncoded(), identity.pqKeyPackage)
 	}
 
-	// MARK: AC2 — spent single-use
+	// MARK: spent single-use
 
 	func testSpentSingleUseMigratesToIdentityNilArchive() throws {
 		// A single-use invitation consumed through a real establishment (the only path that
@@ -73,7 +73,7 @@ final class InvitationMigrationTests: XCTestCase {
 		}
 	}
 
-	// MARK: AC3 — routing tables survive
+	// MARK: routing tables survive
 
 	func testRoutingTablesSurviveMigration() throws {
 		// A last-resort invitation with a real accepted welcome: spawned/processed/bootstrap/
@@ -101,7 +101,7 @@ final class InvitationMigrationTests: XCTestCase {
 			expectedGroupID)
 	}
 
-	// MARK: AC4 — mutation-verify
+	// MARK: mutation-verify
 
 	func testPerturbedSecretIsRejectedAtMint() throws {
 		// Flip one byte of an exported secret: the mint must fail LOUDLY (`.archiveInvalid`),

@@ -35,9 +35,12 @@ final class DeployedStateMigrationTests: XCTestCase {
 			return
 		}
 		let recvPQCurrent = try XCTUnwrap(export.leafKeys.recvPq.current)
-		XCTAssertNotEqual(
-			recvPQCurrent.signatureKey, export.identity.pqSignatureKey,
+		// D's PQ key, recorded when alice's pre-rotation identity was still live.
+		XCTAssertEqual(
+			recvPQCurrent.signatureKey,
+			Data(base64Encoded: "HrBIF7t6v1ieyOkf5BjfaYJVBaORQiF4n3V7rogI6mY="),
 			"recv-PQ's own leaf still presents the pre-rotation identity D, not N")
+		XCTAssertNotEqual(recvPQCurrent.signatureKey, export.identity.pqSignatureKey)
 
 		// The export may carry an own-offer window too (recv-classical has un-folded
 		// self-proposals), irrelevant here: take only the archive.
@@ -102,9 +105,13 @@ final class DeployedStateMigrationTests: XCTestCase {
 		// send-PQ still lags id0 — it was never the RESPONDER of any round.
 		let sendPQ = export.leafKeys.sendPq
 		let sendCurrent = try XCTUnwrap(sendPQ.current)
-		XCTAssertNotEqual(
-			sendCurrent.signatureKey, export.identity.pqSignatureKey,
+		// id0's PQ key, recorded when alice's identity was still id0.
+		let id0PQSignatureKey = try XCTUnwrap(
+			Data(base64Encoded: "xn0Cm9DSrsDm/ESgMvSXhnRcvrk7QnXVhXlbwnd7p2k="))
+		XCTAssertEqual(
+			sendCurrent.signatureKey, id0PQSignatureKey,
 			"send-PQ must still present id0, not the current identity")
+		XCTAssertNotEqual(sendCurrent.signatureKey, export.identity.pqSignatureKey)
 		let sendCatchUp = try XCTUnwrap(sendPQ.pending.first { $0.target == id2 })
 		XCTAssertEqual(sendCatchUp.key.signatureKey, export.identity.pqSignatureKey)
 
@@ -112,7 +119,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 		let recvPQ = export.leafKeys.recvPq
 		let recvCurrent = try XCTUnwrap(recvPQ.current)
 		XCTAssertNotEqual(
-			recvCurrent.signatureKey, sendCurrent.signatureKey,
+			recvCurrent.signatureKey, id0PQSignatureKey,
 			"recv-PQ must have converged off id0 via the completed A.5")
 		let recvCatchUp = try XCTUnwrap(recvPQ.pending.first { $0.target == id2 })
 		XCTAssertEqual(recvCatchUp.key.signatureKey, export.identity.pqSignatureKey)

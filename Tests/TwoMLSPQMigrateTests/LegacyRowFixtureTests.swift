@@ -120,6 +120,11 @@ class LegacyRowFixtureTests: XCTestCase {
 		return export
 	}
 
+	/// A point row's party migrated to native: the row the legacy release wrote, not a re-save.
+	private func legacyNative(point: String, side: String) throws -> Native {
+		try restore(try verifiedExport(point: point, side: side))
+	}
+
 	// MARK: - meta sanity
 
 	/// At least one captured row must have coreSeq > checkpointSeq, so the core-splice restore
@@ -209,8 +214,7 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// each way.
 	private func assertInitiatorMigrates(point: String) throws {
 		let capture = try Corpus.capture(self)
-		_ = try verifiedExport(point: point, side: "initiator")
-		var nativeAlice = try Corpus.native(capture, "alice")
+		var nativeAlice = try legacyNative(point: point, side: "initiator")
 		var nativeBob = try Corpus.native(capture, "bob")
 
 		let inbound = try XCTUnwrap(capture.frames.first)
@@ -265,7 +269,7 @@ class LegacyRowFixtureTests: XCTestCase {
 		let export = try verifiedExport(point: point, side: "acceptor")
 		XCTAssertNotNil(
 			export.pqLeafCustody, "\(point): the acceptor's PQ custody should export")
-		var nativeBob = try Corpus.native(capture, "bob")
+		var nativeBob = try restore(export)
 		var nativeAlice = try Corpus.native(capture, "alice")
 
 		let inbound = try XCTUnwrap(capture.frames.first)
@@ -286,13 +290,13 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// survive export and restore, taken off native bob's own side-band peek — as a live host
 	/// would to re-send a dropped leg — then discharged with alice as binder.
 	func testP6AcceptorMigratedHealsA3WithRustInitiator() throws {
-		let capture = try Corpus.capture(self)
-		let export = try Corpus.export(try capture.row("bob"))
+		let export = try verifiedExport(point: "p6-a3-responded-stalled", side: "acceptor")
 		XCTAssertNotNil(
 			export.pendingSideBand, "bob's parked Welcome' should be in the export")
 		XCTAssertNotNil(export.pqInflight, "bob's bootstrap-responded state should export")
 		var nativeBob = try restore(export)
-		var nativeAlice = try Corpus.native(capture, "alice")
+		var nativeAlice = try legacyNative(
+			point: "p6-a3-responded-stalled", side: "initiator")
 
 		// Bob answered A.3 himself before capture, so his send.pq and recv.pq are already
 		// founded — native bob is fully established right off restore, before the heal
@@ -328,7 +332,8 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// and owing the bind in one call; the bind then discharges with native alice as binder.
 	func testP6InitiatorMigratedHealsA3WithRustAcceptor() throws {
 		let capture = try Corpus.capture(self)
-		var nativeAlice = try Corpus.native(capture, "alice")
+		var nativeAlice = try legacyNative(
+			point: "p6-a3-responded-stalled", side: "initiator")
 		var (nativeBob, bobWindow) = try Corpus.nativeWithWindow(capture, "bob")
 
 		// Native alice's `pqBootstrapJoin` unseals `inbound` itself.
@@ -369,12 +374,11 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// was parked but bob never responded — so the round runs A.3's full shape: KP' to bob,
 	/// his Welcome' back to native alice, then discharge.
 	func testP4InitiatorMigratedHealsA3WithRustAcceptor() throws {
-		let capture = try Corpus.capture(self)
-		let export = try Corpus.export(try capture.row("alice"))
+		let export = try verifiedExport(point: "p4-a3-stalled", side: "initiator")
 		XCTAssertNotNil(
 			export.pendingSideBand, "alice's parked KP' leg should be in the export")
 		var nativeAlice = try restore(export)
-		var nativeBob = try Corpus.native(capture, "bob")
+		var nativeBob = try legacyNative(point: "p4-a3-stalled", side: "acceptor")
 
 		let sealedKp = try XCTUnwrap(
 			nativeAlice.pqPendingOutbound(),
@@ -406,13 +410,12 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// side migrates to native; native's side-band take returns the parked EK, bob responds
 	/// with the CT, and native binds it directly.
 	func testP5A4HealMigratesInitiatorToNative() throws {
-		let capture = try Corpus.capture(self)
-		let export = try Corpus.export(try capture.row("alice"))
+		let export = try verifiedExport(point: "p5-a4-stalled", side: "initiator")
 		XCTAssertNotNil(
 			export.pendingSideBand, "alice's parked A.4 EK should be in the export")
 		XCTAssertNotNil(export.pqInflight, "the in-flight A.4 round should export")
 		var nativeAlice = try restore(export)
-		var nativeBob = try Corpus.native(capture, "bob")
+		var nativeBob = try legacyNative(point: "p5-a4-stalled", side: "acceptor")
 		XCTAssertTrue(nativeAlice.myPQTurn, "the turn holder should still hold the PQ turn")
 
 		let sealedEk = try XCTUnwrap(
@@ -516,10 +519,12 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// never establishes, proving `pendingSideBand` is load-bearing.
 	func testBlankedPendingSideBandBreaksP6AcceptorHeal() throws {
 		let capture = try Corpus.capture(self)
-		var export = try Corpus.export(try capture.row("bob"))
-		export.pendingSideBand = nil
-		var nativeBob = try restore(export)
-		let nativeAlice = try Corpus.native(capture, "alice")
+		let point = "p6-a3-responded-stalled"
+		let intact = try verifiedExport(point: point, side: "acceptor")
+		var blanked = intact
+		blanked.pendingSideBand = nil
+		var nativeBob = try restore(blanked)
+		var nativeAlice = try Corpus.native(capture, "alice")
 
 		XCTAssertNil(
 			nativeBob.pqPendingOutbound(),
@@ -531,10 +536,13 @@ class LegacyRowFixtureTests: XCTestCase {
 		XCTAssertThrowsError(try nativeBob.pqBootstrapRespond(sealedKp.bytes)) { error in
 			XCTAssertEqual(error as? TwoMLSPQSession.TwoMLSError, .duplicateSideBand)
 		}
-		XCTAssertFalse(
-			nativeAlice.isFullyEstablished,
-			"with no Welcome' ever returned, alice can never bind and never establishes"
-		)
+
+		// Control: with `pendingSideBand` intact the same retry is served the retained
+		// Welcome', and alice joins and establishes.
+		var intactBob = try restore(intact)
+		let welcomePrime = try intactBob.pqBootstrapRespond(sealedKp.bytes).frame
+		_ = try nativeAlice.pqBootstrapJoin(welcomePrime)
+		XCTAssertTrue(nativeAlice.isFullyEstablished)
 	}
 
 	/// The same p6 shape, blanking only `pqInflight` (`pendingSideBand` intact). This field
@@ -544,11 +552,11 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// requires `.bootstrapResponded`/`.responding`/`.rekeyResponded` before applying an
 	/// incoming bind commit — blanked, its `default` arm throws `sessionNotReady`.
 	func testBlankedPqInflightBreaksP6AcceptorHealAtTheBindApply() throws {
-		let capture = try Corpus.capture(self)
-		var export = try Corpus.export(try capture.row("bob"))
+		var export = try verifiedExport(point: "p6-a3-responded-stalled", side: "acceptor")
 		export.pqInflight = nil
 		var nativeBob = try restore(export)
-		var nativeAlice = try Corpus.native(capture, "alice")
+		var nativeAlice = try legacyNative(
+			point: "p6-a3-responded-stalled", side: "initiator")
 
 		// Reads `pendingSideBand`, left intact — unaffected by the blanked `pqInflight`.
 		let welcomePrimeSealed = try XCTUnwrap(
@@ -581,11 +589,10 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// bytes from her still-intact identity material and simply restarts the round, unlike
 	/// p6's acceptor whose send.pq is already founded and has no "start over" available.
 	func testBlankedPendingSideBandDoesNotBreakP4InitiatorHeal() throws {
-		let capture = try Corpus.capture(self)
-		var export = try Corpus.export(try capture.row("alice"))
+		var export = try verifiedExport(point: "p4-a3-stalled", side: "initiator")
 		export.pendingSideBand = nil
 		var nativeAlice = try restore(export)
-		var nativeBob = try Corpus.native(capture, "bob")
+		var nativeBob = try legacyNative(point: "p4-a3-stalled", side: "acceptor")
 
 		XCTAssertNil(
 			nativeAlice.pqPendingOutbound(),
@@ -610,11 +617,10 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// where the peer applying an incoming bind is what reads `pqInflight` — here alice
 	/// joins and commits the discharge herself, never on the receiving end of that gate.
 	func testBlankedPqInflightDoesNotBreakP4InitiatorHeal() throws {
-		let capture = try Corpus.capture(self)
-		var export = try Corpus.export(try capture.row("alice"))
+		var export = try verifiedExport(point: "p4-a3-stalled", side: "initiator")
 		export.pqInflight = nil
 		var nativeAlice = try restore(export)
-		var nativeBob = try Corpus.native(capture, "bob")
+		var nativeBob = try legacyNative(point: "p4-a3-stalled", side: "acceptor")
 
 		let sealedKp = try XCTUnwrap(
 			nativeAlice.pqPendingOutbound(),

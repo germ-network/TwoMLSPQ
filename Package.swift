@@ -158,10 +158,10 @@ let package = Package(
 			],
 			resources: [.copy("Resources")]
 		),
-		// The migrator's differential proof: a real Rust invitation migrated → restored
-		// twomlspq-swift → the SAME §A.1 envelope opened by both engines. Drives the raw
-		// FFI directly (the `TwoMLSPQ` wrappers stay out of it), hence the binding plus
-		// the native-side modules the restore and providers need.
+		// The migrators' proof over the frozen corpus (`Fixtures/`): rows a shipped release
+		// wrote restore through the binding, mint into native archives, and keep messaging.
+		// Drives the raw FFI directly (the `TwoMLSPQ` wrappers stay out of it), hence the
+		// binding plus the native-side modules the restore and providers need.
 		.testTarget(
 			name: "TwoMLSPQMigrateTests",
 			dependencies: [

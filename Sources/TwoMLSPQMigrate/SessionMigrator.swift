@@ -12,8 +12,8 @@ import TwoMLSPQSession
 // and mints a native session `SecretArchive` via twomlspq-swift's
 // `SessionMigration.mintArchive`. The mint restores every group half from its
 // format-2 snapshot and trial-restores a checkpoint-kind archive, so a
-// mis-mapped part fails LOUDLY here — the differential test (see
-// TwoMLSPQMigrateTests) turns that into a migration regression gate.
+// mis-mapped part fails LOUDLY here — the corpus tests (see
+// TwoMLSPQMigrateTests) turn that into a migration regression gate.
 //
 // Unlike the invitation mint this one is NOT provider-free: the per-group
 // ingress restores each snapshot with its half's `CipherSuiteProvider`.

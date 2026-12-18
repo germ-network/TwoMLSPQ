@@ -14,8 +14,8 @@ import TwoMLSPQSession
 //
 // The mint cross-checks every secret against its KeyPackage public, so a
 // mis-mapped field fails LOUDLY here (`.archiveInvalid`) rather than restoring
-// and failing opaquely at first use — a differential test (see
-// TwoMLSPQMigrateTests) turns that into a migration regression gate.
+// and failing opaquely at first use — the corpus tests (see
+// TwoMLSPQMigrateTests) turn that into a migration regression gate.
 //
 // Both this package and twomlspq-swift define `Invitation`-shaped and
 // `ClientID`-shaped names; everything cross-module is qualified below.

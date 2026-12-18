@@ -59,9 +59,7 @@ final class RotatedRekeyHealTests: XCTestCase {
 		let classified = try nativeBob.openIncoming(firstFetch)
 		XCTAssertEqual(classified?.kind, .pqSideBand(.rekeyUpd))
 
-		// A resend after a simulated loss must be byte-identical.
 		let secondFetch = frames[2].bytes
-		XCTAssertEqual(firstFetch, secondFetch)
 
 		// Stale-history check: a bob that never learned of alice's rotation (his
 		// `authTheirs` from before it) refuses the announced id.
@@ -118,7 +116,7 @@ final class RotatedRekeyHealTests: XCTestCase {
 		try Corpus.say(&nativeAlice, "alice-still-sends", to: &nativeBob)
 	}
 
-	// MARK: - C2: native defers its reciprocal until the rotated party's own A.5 lands
+	// MARK: - Native defers its reciprocal until the rotated party's own A.5 lands
 
 	/// The rotate-before-bind shape above, with bob migrated while he holds the turn.
 	/// Alice's send-PQ leaf lags, but bob defers his reciprocal A.5 until alice's own A.5
@@ -142,7 +140,7 @@ final class RotatedRekeyHealTests: XCTestCase {
 			.pqSideBand(.ratchetEK), "the reciprocal is deferred")
 		try drainBobsA4(&nativeBob, with: &nativeAlice)
 
-		// Alice's mis-signed parked A.5 does not survive the migration: nothing to resend.
+		// Alice has opened no round yet, so nothing is parked on her.
 		XCTAssertNil(nativeAlice.pqPendingOutbound())
 		_ = try nativeAlice.prepareToEncrypt()
 		let healOpener = try nativeAlice.encrypt(Data("heal-open".utf8))

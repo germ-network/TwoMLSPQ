@@ -79,6 +79,7 @@ final class SessionMigrationTests: XCTestCase {
 	func testPerturbedExportFailsLoudly() throws {
 		let capture = try Corpus.capture(self)
 		var export = try Corpus.export(try capture.row("alice"))
+		XCTAssertNoThrow(try Corpus.mint(export), "the unperturbed export mints")
 
 		// Flip one byte of the signing secret: the mint's derive-check must reject it
 		// (`.archiveInvalid`), proving the test detects a bad export rather than merely that
