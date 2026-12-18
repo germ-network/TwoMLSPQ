@@ -52,7 +52,7 @@ public enum PersistedSlot: Sendable, Equatable, Hashable, Codable {
 ///
 /// STATE IS TRUTH, EVENTS ARE HINTS: `remoteCommit.newSender`/`.newRecipient` fire once, on the
 /// frame where the transition applied — and are LOST if that frame's app message fails after its
-/// staple applied. After a retriable `processIncoming` failure, reconcile identity from
+/// staple applied. After a retriable incoming-frame failure, reconcile identity from
 /// `theirPrincipalState`, not from missed events.
 public enum PrincipalState: Sendable, Equatable, Hashable {
 	case sync(ClientID)
@@ -71,21 +71,21 @@ public enum HeaderDecryptResult {
 	/// as spawned-session lookup keys, so pass them around verbatim.
 	case forward(groupId: GroupID, mlsMessageData: Data)
 	case appWelcome(
-		//opaque token for this welcome; pass it back verbatim to `receive`
+		//opaque token for this welcome; pass it back verbatim when accepting the welcome
 		welcomeToken: WelcomeToken,
 		appWelcome: Data,
 		//the sender's early-delivered app message riding the establishment frame (classical
 		//parity; PQ staples the sender's current message on EVERY pre-establishment frame) —
-		//thread it into `receive`, which opens it fail-open with the join
+		//thread it into the join, which opens it fail-open
 		stapledPrivateMessage: Data?
 	)
 }
 
 // MARK: - Welcome token
 
-/// Opaque token linking a decoded welcome to its `receive`: `decodeHeader` mints one (in
-/// `.appWelcome`), `receive` consumes it. The type *is* the contract — a caller hands back
-/// exactly what `decodeHeader` returned and cannot substitute a recomputed digest, which would
+/// Opaque token linking a decoded welcome to its acceptance: header decoding mints one (in
+/// `.appWelcome`), accepting the welcome consumes it. The type *is* the contract — a caller hands back
+/// exactly what decoding returned and cannot substitute a recomputed digest, which would
 /// silently break replay-forward routing (the token keys the invitation's forward table).
 /// No public initializer: only a backend mints one.
 public struct WelcomeToken: Sendable, Equatable, Hashable {

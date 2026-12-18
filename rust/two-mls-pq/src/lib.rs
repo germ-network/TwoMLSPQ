@@ -29,6 +29,8 @@ pub fn version() -> String {
 /// or the error enum in this crate. The vendored Swift binding's consumer
 /// (AbstractTwoMLS) asserts the value at first construction, so a stale
 /// binding/binary pairing fails fast with an actionable message.
+// History: entries below that name operations (`receive`, `initiate`, `queue_proposal`, …)
+// predate v37, which removed those operations from the exported surface.
 // v2 (2026-07-07): TwoMlsPqDigest removed — digests are raw 32-byte SHA-256 values
 // (`Vec<u8>` fields on PrepareEncryptResult / QueuedRemoteProposal and in the
 // queue_proposal / proposal_context signatures).
@@ -608,7 +610,7 @@ pub enum TwoMlsPqError {
     DuplicateSideBand,
     /// A single-use (not last-resort) invitation whose key package has already been consumed
     /// by an accepted session. Distinct from `DuplicateWelcome` (a per-remote replay guard):
-    /// a spent invitation rejects *every* further `receive`, from any remote. The app should
+    /// a spent invitation rejects *every* further welcome, from any remote. The app should
     /// discard it. A last-resort invitation never reports this.
     #[error("single-use invitation key package already consumed")]
     InvitationSpent,
@@ -744,7 +746,7 @@ pub enum TwoMlsPqError {
     /// LATCHED and ARCHIVED, unlike its two siblings, and the difference is not a
     /// preference. `BindApplyFailed` may be in-memory because inbound processing persists
     /// on SUCCESS only, so a restore predates the failed take. These triggers run inside
-    /// `mutate_and_persist`, which pushes even on `Err` because their partial mutations are
+    /// the mutate-and-persist step, which pushes even on `Err` because their partial mutations are
     /// real — so the tear reaches the blob and a restore reproduces it. A verdict that did
     /// not ride beside it would restore a session that reports healthy and deadlocks.
     ///

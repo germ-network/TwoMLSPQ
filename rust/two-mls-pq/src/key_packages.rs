@@ -15,8 +15,8 @@ use crate::{ClientId, Result, TwoMlsPqError};
 /// independent of it.
 ///
 /// Unlike mls-rs's monolithic per-credential `Client`, this object is *not* the hub
-/// for group operations: `generate_invitation` captures key-package private material
-/// into a self-contained `TwoMlsPqInvitation` and purges this identity's copies, and
+/// for group operations: key-package private material is captured into a
+/// self-contained `TwoMlsPqInvitation` and purged from this identity, and
 /// group state lives inside `TwoMlsPqSession`s (which hold their own internal client
 /// objects). See the book's Concepts chapter for the object model.
 ///
@@ -178,13 +178,6 @@ pub fn decode_combiner_key_package(bytes: Vec<u8>) -> Result<CombinerKeyPackage>
     })
 }
 
-/// A stored invitation: one published combiner key package's private material plus the
-/// signing identity, and the routing tables of the sessions it spawned. This crate reads
-/// the stored archive and exports it for migration. It never receives a welcome.
-///
-/// A *last-resort* invitation retains its key package. A *single-use* invitation that was
-/// consumed has dropped it, so its export carries no identity.
-///
 /// All of a `TwoMlsPqInvitation`'s state, behind one lock.
 struct InvitationInner {
     /// The self-contained invitation: signing identity and key-package material. A consumed
@@ -205,6 +198,12 @@ struct InvitationInner {
     state_seq: u64,
 }
 
+/// A stored invitation: one published combiner key package's private material plus the
+/// signing identity, and the routing tables of the sessions it spawned. This crate reads
+/// the stored archive and exports it for migration. It never receives a welcome.
+///
+/// A *last-resort* invitation retains its key package. A *single-use* invitation that was
+/// consumed has dropped it, so its export carries no identity.
 #[derive(uniffi::Object)]
 pub struct TwoMlsPqInvitation {
     // One lock over all state (see `InvitationInner`).

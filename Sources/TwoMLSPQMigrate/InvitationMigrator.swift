@@ -21,8 +21,7 @@ import TwoMLSPQSession
 // `ClientID`-shaped names; everything cross-module is qualified below.
 
 /// Migrates a legacy Rust invitation to a native, unsealed invitation
-/// `SecretArchive` — the app seals before persisting (this inherits the Rust
-/// `ArchiveSink` contract: the export carries PLAINTEXT secret material and
+/// `SecretArchive` — the app seals before persisting (the export carries PLAINTEXT secret material and
 /// the caller owns its sealing).
 @available(iOS 26, macOS 26, *)
 public enum InvitationMigrator {

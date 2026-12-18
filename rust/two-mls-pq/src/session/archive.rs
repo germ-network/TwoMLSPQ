@@ -321,7 +321,7 @@ pub(crate) mod archive_wire {
         /// Unknown tags are rejected as `ArchiveInvalid`, as that `kind` is.
         ///
         /// ARCHIVED because the state it marks was written to a blob by the very push that
-        /// carried the `Err`: `mutate_and_persist` pushes on `Err` by design, its partial
+        /// carried the `Err`: the mutate-and-persist step pushes on `Err` by design, its partial
         /// mutations being real. A latch that healed on restore would hand the honest label
         /// back to the retriable lie the restored state still embodies.
         pub(in crate::session) pq_wedged: Option<u8>,
@@ -487,12 +487,12 @@ pub(crate) mod archive_wire {
         pub(in crate::session) initial_app_payload: Option<Vec<u8>>,
         pub(in crate::session) initial_return_kp: Option<Vec<u8>>,
         /// The initiator's pre-committed A.3 bootstrap key package (public bytes).
-        /// Present from `initiate` until `pq_bootstrap_begin` consumes it, so a session
+        /// Present from initiation until the A.3 round opens, so a session
         /// restored between reply and A.3 still opens the round with the KP the
         /// establishment signature committed to. `None` on acceptors.
         ///
         /// TWIN-FIELD INVARIANT with `bootstrap_kp_secret`: the public bytes never
-        /// outlive the private half. Registration (`pq_bootstrap_begin`) clears the
+        /// outlive the private half. Registering the round clears the
         /// public half while the secret persists through the whole begin↔bind window, so
         /// the reverse (secret alone) is a legitimate persisted state and only
         /// `bootstrap_kp.is_some() && bootstrap_kp_secret.is_none()` is rejected on
@@ -501,14 +501,14 @@ pub(crate) mod archive_wire {
         /// The pre-committed KP's PRIVATE half — session-owned custody (per-client
         /// `SigningIdentityBlob.pq_kps` would be dropped by a Phase 8 client swap, and
         /// the signed commitment obligates this session to join the Welcome' built
-        /// around the KP regardless of rotations). Present from `initiate` until the
-        /// `pq_bootstrap_bind` join consumes it. `None` on acceptors. Secret material,
+        /// around the KP regardless of rotations). Present from initiation until the
+        /// A.3 bind join consumes it. `None` on acceptors. Secret material,
         /// like the group snapshots: the enclosing archive carries the sealing
         /// obligation. Wrapped in `Arc` (`ArcKpSecret`) so the encode borrows rather than
         /// deep-copies; the wire bytes are exactly the inner `KeyPackageSecret`'s.
         pub(in crate::session) bootstrap_kp_secret: Option<ArcKpSecret>,
         /// The acceptor's pinned `H(initiator's PQ keyPackage)` from the signed
-        /// establishment payload, enforced at `pq_bootstrap_respond`. `None` on
+        /// establishment payload, enforced when the acceptor responds to the A.3 round. `None` on
         /// initiators. Raw 32 bytes on the wire; the live session lifts it into a
         /// `BootstrapKpCommitment` on restore, rejecting any other length as
         /// `ArchiveInvalid` (see `session_from_wire`).

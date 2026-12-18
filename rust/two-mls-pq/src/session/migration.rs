@@ -13,7 +13,7 @@
 //! `CANDIDATE_WINDOW` staged candidates), and a lagging own leaf on any half
 //! are all carried rather than required to settle first:
 //!
-//!   * a parked return welcome (acceptor's `pending_outbound`, or an
+//!   * a parked return welcome (an acceptor's `pending_outbound`, or an
 //!     initiator's parked §A.1 envelope): the export drops the parked copy
 //!     rather than refusing it. It still rides `current_staple` until this
 //!     party's first send-group commit, matching how the native session
@@ -55,7 +55,7 @@
 //!     identity's own self-catch-up, and the same-id candidate's
 //!     re-proposal), and only one key can ride `pending[mine.current]`.
 //!     `recv_classical_pending` resolves it in priority order: (a) an entry a
-//!     `prepare_to_encrypt` has already framed, if it targets `mine.current`
+//!     encrypt-side prepare step has already framed, if it targets `mine.current`
 //!     — a framed entry can never be dropped; (b) else the identity's key, if
 //!     a real identity-signed offer is outstanding; (c) else the same-id
 //!     candidate's own (pinned, not scanned) key; (d) else the synthesized
@@ -69,7 +69,7 @@
 //!     (`deployed_state.no_custody.<half>`) rather than erred. Confirmed
 //!     reachable on `recv_pq` (see
 //!     `test_migration_export_carries_no_custody_from_an_unchecked_join_signer`):
-//!     send-PQ's signer at `initiate` time gets bound into recv-PQ at the A.3
+//!     send-PQ's signer at initiation time gets bound into recv-PQ at the A.3
 //!     join, then a later A.5 own-leaf catch-up rotates send-PQ on, leaving
 //!     recv-PQ presenting a key nothing in the pool can derive. Decrypting
 //!     needs only the shared secret, not the signer, so this stays
@@ -84,7 +84,7 @@
 //!     id and sender leaf index are hoisted onto the window; order is
 //!     meaningful — selection order, presentation-changing offers before
 //!     refreshes, deterministic `proposal_ref` order otherwise. An entry is
-//!     excluded from the window only while a `prepare_to_encrypt` has
+//!     excluded from the window only while an encrypt-side prepare step has
 //!     already framed it (its HPKE pair rides the snapshot via
 //!     `Placement::Snapshot` instead, and the framed copy wins at apply). At
 //!     rest, recency is unrecoverable, so every outstanding own offer is a
@@ -110,8 +110,8 @@
 //!     deriving through the wrong suite is unrecoverable, not a clean
 //!     failure) — `ArchiveInvalid`;
 //!   * `initial_return_kp` set on a pre-establishment initiator: never
-//!     reachable from this product's own wrapper (only `setInitialAppPayload`
-//!     is ever called), so a live value is corrupt, not merely unusual —
+//!     reachable from this product's own wrapper (the app only ever set the
+//!     initial app payload), so a live value is corrupt, not merely unusual —
 //!     `ArchiveInvalid`;
 //!   * a torn `pending_proposal` (a hash with no message, or vice versa), an
 //!     unrecoverable PQ round secret representation, or any other
@@ -168,7 +168,7 @@ pub struct SessionMigrationGroupHalf {
 /// snapshots or the session-owned bootstrap KP). `classical_init_secret_key`
 /// is `Some` only for a pre-establishment initiator: the mint takes an init
 /// secret there, and `identity_kp` on that path is the RETAINED return key
-/// package (minted before `createTwoMLSGroup`/`setInitialAppPayload`), not a
+/// package (minted before the group was created and the initial app payload set), not a
 /// fresh one. `None` on every established session.
 #[derive(Clone, uniffi::Record)]
 pub struct SessionMigrationIdentity {
@@ -333,7 +333,7 @@ pub struct SessionMigrationRotationCandidate {
 /// every offer in a window, so they're hoisted onto
 /// `SessionMigrationOwnOfferWindow` instead of repeated per entry.
 ///
-/// The entry a `prepare_to_encrypt` has framed is never a window member (its
+/// The entry an encrypt-side prepare step has framed is never a window member (its
 /// HPKE pair already rides the snapshot, and the framed copy wins at apply);
 /// at rest, nothing is framed, so every window entry is `Placement::Detached`
 /// and `leaf_secret` is always present.
@@ -430,8 +430,8 @@ pub enum SessionMigrationPqInflight {
 pub struct SessionMigrationExport {
     pub state_seq: u64,
     /// Whether this session initiated (native `initiated`). Sourced as
-    /// "no acceptor-side bootstrap-KP commitment" — `receive` always pins one,
-    /// `initiate` never does.
+    /// "no acceptor-side bootstrap-KP commitment" — an acceptor always pins one,
+    /// an initiator never does.
     pub initiated: bool,
     pub identity: SessionMigrationIdentity,
     pub auth_mine: SessionMigrationPartySequence,
@@ -532,7 +532,7 @@ fn payload_contains_kp(payload: &[u8], kp_bytes: &[u8]) -> bool {
 /// credential binds `client_id`, or — the normal case for an established
 /// session, whose key packages were consumed by their joins — a freshly
 /// minted one, captured out of the store again so the export leaves no
-/// residue (single-homed, mirroring the `initiate` bootstrap-KP capture).
+/// residue (single-homed, mirroring the initiator's bootstrap-KP capture).
 ///
 /// `prefer_within` (the pre-establishment initiator's `initial_app_payload`)
 /// breaks a tie among several retained entries binding `client_id`: the one
@@ -1042,7 +1042,7 @@ pub(super) const OWN_OFFER_WINDOW: usize = 102_400;
 
 /// Recv-classical's own-offer window: Update proposals from the own-proposal
 /// cache, excluding the entry `staged_updates`/`pending_proposal` frame while
-/// a `prepare_to_encrypt` is outstanding (its HPKE pair already rides the
+/// an encrypt-side prepare step is outstanding (its HPKE pair already rides the
 /// snapshot, so a second copy here would duplicate it). At rest, nothing is
 /// excluded this way. What remains is capped at `cap`, in two bands: band 2
 /// (presentation-changing — proposed identity differs from what the leaf
@@ -1212,7 +1212,7 @@ impl TwoMlsPqSession {
         let initiated = inner.expected_bootstrap_kp_commitment.is_none();
 
         // `initial_return_kp` is never set by this product's own wrapper
-        // (only `setInitialAppPayload` is ever called) — impossible, not
+        // (the app only ever set the initial app payload) — impossible, not
         // merely unreached, so a live value here is corrupt.
         if inner.recv_group.is_none() && inner.initial_return_kp.is_some() {
             return Err(TwoMlsPqError::ArchiveInvalid);
@@ -2033,7 +2033,7 @@ mod tests {
     }
 
     /// A fresh acceptor exports fine with its parked return welcome still
-    /// undrained: the app never drains `pending_outbound`, so refusing it
+    /// undrained: the app never drained `pending_outbound`, so refusing it
     /// would mean no acceptor session ever migrates. The export drops the
     /// parked copy; it still rides `current_staple` until this acceptor's
     /// first send-group commit.

@@ -685,6 +685,14 @@ public func FfiConverterTypeMlsCipherSuite_lower(_ value: MlsCipherSuite) -> UIn
 
 
 
+/**
+ * A stored invitation: one published combiner key package's private material plus the
+ * signing identity, and the routing tables of the sessions it spawned. This crate reads
+ * the stored archive and exports it for migration. It never receives a welcome.
+ *
+ * A *last-resort* invitation retains its key package. A *single-use* invitation that was
+ * consumed has dropped it, so its export carries no identity.
+ */
 public protocol TwoMlsPqInvitationProtocol: AnyObject, Sendable {
     
     /**
@@ -708,6 +716,14 @@ public protocol TwoMlsPqInvitationProtocol: AnyObject, Sendable {
     func migrationExport() throws  -> MigrationExport
     
 }
+/**
+ * A stored invitation: one published combiner key package's private material plus the
+ * signing identity, and the routing tables of the sessions it spawned. This crate reads
+ * the stored archive and exports it for migration. It never receives a welcome.
+ *
+ * A *last-resort* invitation retains its key package. A *single-use* invitation that was
+ * consumed has dropped it, so its export carries no identity.
+ */
 open class TwoMlsPqInvitation: TwoMlsPqInvitationProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
 
@@ -1885,8 +1901,8 @@ public struct SessionMigrationExport: Equatable, Hashable {
     public var stateSeq: UInt64
     /**
      * Whether this session initiated (native `initiated`). Sourced as
-     * "no acceptor-side bootstrap-KP commitment" — `receive` always pins one,
-     * `initiate` never does.
+     * "no acceptor-side bootstrap-KP commitment" — an acceptor always pins one,
+     * an initiator never does.
      */
     public var initiated: Bool
     public var identity: SessionMigrationIdentity
@@ -1968,8 +1984,8 @@ public struct SessionMigrationExport: Equatable, Hashable {
     public init(stateSeq: UInt64, 
         /**
          * Whether this session initiated (native `initiated`). Sourced as
-         * "no acceptor-side bootstrap-KP commitment" — `receive` always pins one,
-         * `initiate` never does.
+         * "no acceptor-side bootstrap-KP commitment" — an acceptor always pins one,
+         * an initiator never does.
          */initiated: Bool, identity: SessionMigrationIdentity, authMine: SessionMigrationPartySequence, authTheirs: SessionMigrationPartySequence, sendGroup: SessionMigrationGroupHalf, 
         /**
          * `None` exactly for a pre-establishment initiator — the one state
@@ -2298,7 +2314,7 @@ public func FfiConverterTypeSessionMigrationGroupKeys_lower(_ value: SessionMigr
  * snapshots or the session-owned bootstrap KP). `classical_init_secret_key`
  * is `Some` only for a pre-establishment initiator: the mint takes an init
  * secret there, and `identity_kp` on that path is the RETAINED return key
- * package (minted before `createTwoMLSGroup`/`setInitialAppPayload`), not a
+ * package (minted before the group was created and the initial app payload set), not a
  * fresh one. `None` on every established session.
  */
 public struct SessionMigrationIdentity: Equatable, Hashable {
@@ -2650,7 +2666,7 @@ public func FfiConverterTypeSessionMigrationOwedBind_lower(_ value: SessionMigra
  * every offer in a window, so they're hoisted onto
  * `SessionMigrationOwnOfferWindow` instead of repeated per entry.
  *
- * The entry a `prepare_to_encrypt` has framed is never a window member (its
+ * The entry an encrypt-side prepare step has framed is never a window member (its
  * HPKE pair already rides the snapshot, and the framed copy wins at apply);
  * at rest, nothing is framed, so every window entry is `Placement::Detached`
  * and `leaf_secret` is always present.
@@ -3476,7 +3492,7 @@ public enum TwoMlsPqError: Swift.Error, Equatable, Hashable, Foundation.Localize
     /**
      * A single-use (not last-resort) invitation whose key package has already been consumed
      * by an accepted session. Distinct from `DuplicateWelcome` (a per-remote replay guard):
-     * a spent invitation rejects *every* further `receive`, from any remote. The app should
+     * a spent invitation rejects *every* further welcome, from any remote. The app should
      * discard it. A last-resort invitation never reports this.
      */
     case InvitationSpent
@@ -3629,7 +3645,7 @@ public enum TwoMlsPqError: Swift.Error, Equatable, Hashable, Foundation.Localize
      * LATCHED and ARCHIVED, unlike its two siblings, and the difference is not a
      * preference. `BindApplyFailed` may be in-memory because inbound processing persists
      * on SUCCESS only, so a restore predates the failed take. These triggers run inside
-     * `mutate_and_persist`, which pushes even on `Err` because their partial mutations are
+     * the mutate-and-persist step, which pushes even on `Err` because their partial mutations are
      * real — so the tear reaches the blob and a restore reproduces it. A verdict that did
      * not ride beside it would restore a session that reports healthy and deadlocks.
      *

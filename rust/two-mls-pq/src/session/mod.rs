@@ -23,7 +23,7 @@ use crate::providers;
 /// The two epochs are RESERVATIONS. They were computed as `current + 1` of each half before
 /// the PQ commit, they ride both commits as the -02 `AppDataUpdate`, and they are checked
 /// twice by the receiver: pre-apply per half against `context.epoch + 1` (`apq::rules`), and
-/// post-apply across halves against both groups' actual epochs (`apply_bind`). Nothing here
+/// post-apply across halves against both groups' actual epochs. Nothing here
 /// makes them true — the two rules on `SessionInner::owed_bind` do. `discharge_owed_bind`
 /// re-checks both against the live groups rather than trusting them, because the cost of
 /// being wrong is a bind the peer rejects with the PQ leaf already spent, which no retry
@@ -61,11 +61,11 @@ struct SessionInner {
     joined_welcome_digest: Option<Vec<u8>>,
     /// The peer's stapled Upd proposal awaiting app approval: `(digest, proposal bytes,
     /// proposing)` where `proposing` is the candidate credential the Upd's new leaf
-    /// carries. It enters our send group's proposal cache only via `queue_proposal`.
+    /// carries. It enters our send group's proposal cache only once the app approves it.
     offered_proposal: Option<(Vec<u8>, Vec<u8>, Vec<u8>)>,
     /// The app-approved proposal awaiting our next commit: `(digest, proposing)`.
     /// The one app-approved peer proposal awaiting our next commit: `(digest,
-    /// proposing, proposal bytes)`. Validated and **un-cached** at `queue_proposal`
+    /// proposing, proposal bytes)`. Validated and **un-cached** at approval
     /// time (nothing lingers in the send group's cache), then re-applied to the send
     /// group at commit — so replacing the slot is a clean overwrite and only ever one
     /// Update is folded. Single occupancy, latest-wins, cleared on a recv-epoch advance.
@@ -83,7 +83,7 @@ struct SessionInner {
     auth_core: AuthCoreHandle,
     pq_inflight: Option<PqInflight>,
     /// Monotonic per-session mutation counter, bumped once per state-advancing FFI call
-    /// (see `mutate_and_persist`). Serialized in the archive so it continues across a
+    /// (the mutate-and-persist step). Serialized in the archive so it continues across a
     /// restore; stamps each pushed blob and feeds `depends_on_seq` on outbound frames. `u64`
     /// so it cannot overflow (2^64 mutations is unreachable — ~585k years at 1M/s); the bump
     /// is a `checked_add` that hard-errors rather than wrapping, since a wrap would corrupt
@@ -123,7 +123,7 @@ struct SessionInner {
     /// Which PQ round failed PAST ITS POINT OF NO RETURN (`past_no_return`), if one has.
     /// The archive records it beside the torn state it describes.
     ///
-    /// ARCHIVED. These triggers ran inside `mutate_and_persist`, which pushes even on `Err`
+    /// ARCHIVED. These triggers ran inside the mutate-and-persist step, which pushes even on `Err`
     /// because their partial mutations are real — a spent application generation, a consumed
     /// exporter leaf and its watermark, an applied ML-KEM commit and the `owed_bind`
     /// reservation it made.
@@ -147,8 +147,8 @@ struct SessionInner {
     /// [`apq::ExportedPsk`] carries the component id, `psk_id` and value the peer's commit names.
     send_psk_ledger: VecDeque<(u64, apq::ExportedPsk)>,
     /// Attachment-CEK components (GER-1985) for OUR SEND group's recent classical epochs,
-    /// keyed by that epoch. Exported lazily by `remember_attachment_component` at
-    /// `export_attachment_cek_send` time, then reused for every further attachment in the
+    /// keyed by that epoch. Exported lazily by `remember_attachment_component` when the
+    /// first attachment of the epoch is sent, then reused for every further attachment in the
     /// same epoch: the exporter tree consumes the 0xFF03 leaf on first export, so the
     /// per-epoch component must be memoized exactly as the PSK ledger memoizes its own.
     /// Per-attachment CEKs are expanded from the component by `key_id`, so one export
@@ -232,22 +232,22 @@ struct SessionInner {
     /// classical one. Keyed by `pq_epoch`; retained "keep newest `PQ_HEADER_WINDOW`" —
     /// session-owned, with no rendezvous or mls-rs coupling (PQ keeps no rendezvous).
     recv_header_keys_pq: BTreeMap<u64, Vec<u8>>,
-    /// The opaque spawn token this acceptor session was created under (see
-    /// `TwoMlsPqInvitation::receive`); `None` on initiator sessions. `forwarded`
+    /// The opaque spawn token this acceptor session was created under (supplied when the invitation
+    /// accepted the welcome); `None` on initiator sessions. `forwarded`
     /// matches replayed initial frames against it. Opaque — this library never
     /// interprets the bytes. Must be serialized when `archive()` is implemented, or
     /// restored sessions stop acknowledging replayed initial frames.
     spawn_token: Option<Vec<u8>>,
     /// The peer's published combiner key package this session initiated toward —
-    /// retained so every pre-establishment `encrypt` can HPKE-seal a fresh §A.1
+    /// retained so every pre-establishment send can HPKE-seal a fresh §A.1
     /// envelope to its KP′ (§A.1: the initiator keeps sending app messages, stapling
     /// the welcome, until the acceptor's return welcome arrives). `None` on acceptor
     /// sessions; cleared at the establishment cutover (`process_welcome`) — the
     /// envelope machinery is obsolete once the peer provably joined. Rides the archive
     /// so a session restored at birth (the app captures at reply) can still send first.
     initial_their_kp: Option<CombinerKeyPackage>,
-    /// The host's app-layer welcome riding every pre-establishment envelope (see
-    /// `set_initial_app_payload`): establishment-SELF-SUFFICIENT by contract (it
+    /// The host's app-layer welcome riding every pre-establishment envelope (set
+    /// when the session was created): establishment-SELF-SUFFICIENT by contract (it
     /// carries the MLS welcome + return key package inside, e.g. a signed identity
     /// envelope), so composed envelopes omit the bare sections while it is set.
     /// Initiator-only; cleared at the establishment cutover; rides the archive.
@@ -265,13 +265,13 @@ struct SessionInner {
     /// secret lives here (riding the archive) rather than in the client's key-package
     /// store — a Phase 8 rotation swaps the client, and a store-homed secret would
     /// strand the round (KP′ sent and accepted, Welcome' unjoinable). Injected
-    /// just-in-time into the CURRENT client's store by `pq_bootstrap_bind` immediately
+    /// just-in-time into the CURRENT client's store by the A.3 bind immediately
     /// before the join (the `inject_send_psks` pattern: the mls-rs stores are ephemeral
     /// plumbing) and consumed on success. Initiator-only.
     ///
-    /// TWIN-FIELD INVARIANT with `bootstrap_kp`: both are set together at `initiate`
-    /// and both are `None` post-bind, but they do NOT clear together. `initiate` sets
-    /// both; `pq_bootstrap_begin` (or the parallel `pq_bootstrap_envelope`) consumes the
+    /// TWIN-FIELD INVARIANT with `bootstrap_kp`: both are set together at initiation
+    /// and both are `None` post-bind, but they do NOT clear together. Initiation sets
+    /// both; opening the A.3 round (or composing its envelope) consumes the
     /// PUBLIC half while the secret persists — a session archived across the whole
     /// begin↔bind window rides with `bootstrap_kp = None` and this secret still `Some`.
     /// Only the bind clears the secret. So the enforceable direction is one-way:
@@ -280,12 +280,12 @@ struct SessionInner {
     ///
     /// Behind an `Arc` so the per-push archive encode shares this ~8 KB value by handle
     /// instead of deep-cloning it on every checkpoint/core push; the secret is never
-    /// mutated in place, only replaced (`initiate`) or cleared (`pq_bootstrap_bind`), so
+    /// mutated in place, only replaced (at initiation) or cleared (at the A.3 bind), so
     /// sharing is sound. The inner `HpkeSecretKey`s stay `ZeroizeOnDrop`, wiping when the
     /// last handle drops at the bind-time clear.
     bootstrap_kp_secret: Option<Arc<crate::key_package_store::KeyPackageSecret>>,
     /// The acceptor's pinned `H(initiator's PQ keyPackage)`, threaded in from the signed
-    /// establishment payload via `receive`/`accept`. `pq_bootstrap_respond` refuses to
+    /// establishment payload when the acceptor joined. The A.3 response refuses to
     /// stand up BSG-PQ around a KP′ that hashes to anything else
     /// (`BootstrapKpMismatch`); when pinned, this check REPLACES the
     /// names-the-established-peer equality — it is strictly stronger (it pins the exact
@@ -301,7 +301,7 @@ struct SessionInner {
     requires_establishment_envelope: bool,
     /// The installed signed delegation blob (host-minted; opaque to this crate — the
     /// host's signatures inside it bind the welcome bytes). `None` until
-    /// `install_establishment_envelope`; once installed, the establishment staple is
+    /// the host installs it; once installed, the establishment staple is
     /// the `ESTABLISHMENT_HANDOFF_TAG` framing of `[envelope][bare welcome]` and the
     /// emission gates open. Rides the archive.
     establishment_envelope: Option<Vec<u8>>,
@@ -345,7 +345,7 @@ const SEND_PSK_WINDOW: usize = 8;
 /// advance while one peer frame is in flight. That is the same protocol-unbounded quantity
 /// `SEND_PSK_WINDOW` reasons about, and the same answer applies — a generous window over
 /// 32-byte secrets, relying on hosts not committing unboundedly between frames. A miss is
-/// not silent: `export_attachment_cek_recv` errors rather than deriving at the wrong epoch,
+/// not silent: attachment-CEK derivation on receive errors rather than deriving at the wrong epoch,
 /// which the app surfaces as a retriable fetch failure (the message itself still decrypts).
 const ATTACHMENT_LEDGER_WINDOW: usize = 8;
 

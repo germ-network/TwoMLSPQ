@@ -21,7 +21,7 @@ use crate::{Result, TwoMlsPqError};
 // ladder carried no compatibility value (every bump was a hard cut; the history stays in
 // git — most recently v4, the AppBinding capability cut, whose rationale still applies:
 // pre-AppBinding captured key packages can never join a binding-carrying group, so stale
-// blobs reject at restore rather than deep inside the peer's `initiate`). The byte
+// blobs reject at restore rather than deep inside the peer's session setup). The byte
 // returns to the floor; blobs from every prior cut wear bytes 2–4 and fail the header
 // check, and the layout is disjoint enough from the retired v1 shape that a decode
 // cannot alias.
@@ -31,21 +31,21 @@ const INVITATION_VERSION: u8 = 2;
 
 /// The spawned-group forward table: an opaque caller-supplied spawn token → the spawned
 /// session's receive-group classical (message-half) id. The token is whatever the caller
-/// passed to `receive` — this library never interprets it (the Swift adapter uses the
+/// passed when the welcome was accepted — this library never interprets it (the Swift adapter uses the
 /// app's combined-welcome digest, but any replay-stable byte string works).
 pub(crate) type SpawnedGroups = BTreeMap<Vec<u8>, Vec<u8>>;
 
-/// The processed-welcome ledger: SHA-256 of the exact welcome bytes `receive` accepted →
+/// The processed-welcome ledger: SHA-256 of the exact welcome bytes the invitation accepted →
 /// the spawned session's receive-group classical (message-half) id. Welcomes cannot be
 /// assumed to arrive exactly once — a re-delivered welcome resolves here (content-keyed,
 /// no host token convention needed) instead of erroring or re-spawning.
 pub(crate) type ProcessedWelcomes = BTreeMap<Vec<u8>, Vec<u8>>;
 
 /// The bootstrap-commitment routing table: `H(initiator's PQ bootstrap key package)` — the same
-/// 32-byte commitment `receive` was given and pinned — → the spawned session's receive-group
+/// 32-byte commitment the acceptor was given and pinned — → the spawned session's receive-group
 /// classical (message-half) id. Lets a KP′ that arrives as a §A.1 bootstrap envelope (contract 21,
-/// carrying no session id) self-route to the session that owes A.3: `bootstrap_kp_group_id` hashes
-/// the framed KP′ and resolves it here. Content-keyed like `processed`; distinct so the two
+/// carrying no session id) self-route to the session that owes A.3: the hash of
+/// the framed KP′ resolves here. Content-keyed like `processed`; distinct so the two
 /// preimages (welcome bytes vs. bootstrap KP) never collide.
 pub(crate) type BootstrapCommitments = BTreeMap<Vec<u8>, Vec<u8>>;
 
@@ -228,7 +228,7 @@ mod tests {
 
     /// The v4 prerelease hard cut (the AppBinding capability cut): a stale-version
     /// invitation blob must be rejected at restore — loudly, instead of resurfacing
-    /// later as an opaque mls-rs error when a binding-carrying `initiate` cannot add its
+    /// later as an opaque mls-rs error when a binding-carrying initiator cannot add its
     /// pre-AppBinding key package (whose republished blob would wear the current
     /// `COMBINER_KEY_PACKAGE_VERSION` byte). The layout is unchanged across v3 → v4, so
     /// only the version byte gates — this pins that it does. Companion of the combiner

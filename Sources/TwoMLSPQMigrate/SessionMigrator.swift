@@ -25,8 +25,7 @@ import TwoMLSPQSession
 // `mint(kind:from:...)`, never folded into the session archive.
 
 /// Migrates a legacy Rust session to a native, unsealed session
-/// `SecretArchive` — the app seals before persisting (this inherits the Rust
-/// `ArchiveSink` contract: the export carries PLAINTEXT secret material and
+/// `SecretArchive` — the app seals before persisting (the export carries PLAINTEXT secret material and
 /// the caller owns its sealing).
 @available(iOS 26, macOS 26, *)
 public enum SessionMigrator {
@@ -266,7 +265,7 @@ public enum SessionMigrator {
 			},
 			pqLeafSecretKey: SecretBytes(bytes: identity.pqLeafSecretKey),
 			// The native session path never carries a PQ init secret (cleared
-			// at `initiate` before any archive can exist); the mint rejects one
+			// at initiation before any archive can exist); the mint rejects one
 			// unconditionally, and the Rust export never emits one.
 			pqInitSecretKey: nil,
 			classicalKeyPackage: identity.classicalKeyPackage,
