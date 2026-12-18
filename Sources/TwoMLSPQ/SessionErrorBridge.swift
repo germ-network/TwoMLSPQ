@@ -34,6 +34,7 @@ enum PQErrorSurface {
 	case receive
 	case decodeHeader
 	case restore
+	case migrationExport
 	case installSink
 	case invitation
 	case client

@@ -834,6 +834,21 @@ public struct PQSession {
 		base.sendGroupId()?.classical.bytes
 	}
 
+	/// Returns this session's complete state for `SessionMigrator.mint`.
+	///
+	/// The result is plaintext secret material: seal it, and never persist it unsealed.
+	/// The export succeeds only under the CryptoKit build.
+	///
+	/// - Throws: `SessionError` with `.checkpointPending` when the row must be reloaded and
+	///   exported again, or a discard-artifact code when the archived state is corrupt.
+	public func migrationExport() throws(SessionError) -> SessionMigrationExport {
+		do {
+			return try base.migrationExport()
+		} catch {
+			throw SessionError(pqError: error, at: .migrationExport)
+		}
+	}
+
 	public func shouldListenOn() throws(SessionError) -> (
 		GroupID, [UInt64: RendezvousID]
 	) {
@@ -1091,6 +1106,21 @@ public struct PQInvitation {
 			self.init(base: try TwoMlsPqInvitation.restore(archive: persisted.bytes))
 		} catch {
 			throw SessionError(pqError: error, at: .restore)
+		}
+	}
+
+	/// Returns this invitation's complete state for `InvitationMigrator.mintArchive`.
+	///
+	/// The result is plaintext secret material: seal it, and never persist it unsealed.
+	/// The export succeeds only under the CryptoKit build.
+	///
+	/// - Throws: `SessionError` with a discard-artifact code when the archived state is
+	///   corrupt.
+	public func migrationExport() throws(SessionError) -> MigrationExport {
+		do {
+			return try base.migrationExport()
+		} catch {
+			throw SessionError(pqError: error, at: .migrationExport)
 		}
 	}
 
