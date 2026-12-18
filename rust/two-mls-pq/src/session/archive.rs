@@ -1409,3 +1409,162 @@ fn reconcile_persisted(
     // resurrect a CT from a round the core has already moved past.
     Ok((merged, core_tail))
 }
+
+#[cfg(test)]
+mod tests {
+    use mls_rs::mls_rs_codec::{MlsDecode, MlsEncode};
+
+    use super::archive_wire::{ArchiveTail, SessionArchive};
+    use super::SESSION_ARCHIVE_VERSION;
+    use crate::test_fixtures::{self, Row};
+    use crate::{assert_err, assert_ok, TwoMlsPqError};
+
+    const HEADER_LEN: usize = 5;
+
+    fn established_initiator() -> Row {
+        test_fixtures::rust_migration("established-initiator")
+    }
+
+    /// `checkpoint` with its wire body replaced by `edit(body)`, header kept.
+    fn rewrite_body(checkpoint: &[u8], edit: impl FnOnce(&mut SessionArchive)) -> Vec<u8> {
+        let mut rest = &checkpoint[HEADER_LEN..];
+        let mut wire = assert_ok!(SessionArchive::mls_decode(&mut rest));
+        let tail = assert_ok!(ArchiveTail::mls_decode(&mut rest));
+        edit(&mut wire);
+        let mut bytes = checkpoint[..HEADER_LEN].to_vec();
+        assert_ok!(wire.mls_encode(&mut bytes));
+        assert_ok!(tail.mls_encode(&mut bytes));
+        bytes
+    }
+
+    /// A `core` whose PQ-epoch manifest does not match the reconciling `checkpoint` (a PQ op
+    /// advanced without emitting a checkpoint) is rejected rather than restored spliced.
+    #[test]
+    fn restore_fails_closed_on_stale_checkpoint() {
+        let fresh = test_fixtures::stale_checkpoint("fresh");
+        let stale = test_fixtures::stale_checkpoint("stale");
+        assert_eq!(fresh.core, stale.core, "both pair the same core");
+        assert_ok!(fresh.restore());
+        assert_err!(stale.restore(), TwoMlsPqError::ArchiveInvalid);
+    }
+
+    #[test]
+    fn restore_rejects_malformed_bytes() {
+        let row = established_initiator();
+        assert_ok!(row.restore_checkpoint_edited(|_| {}));
+
+        assert_err!(
+            row.restore_checkpoint_edited(|bytes| bytes[0] ^= 0xFF),
+            TwoMlsPqError::ArchiveInvalid
+        );
+        assert_err!(
+            row.restore_checkpoint_edited(|bytes| {
+                bytes.pop();
+            }),
+            TwoMlsPqError::ArchiveInvalid
+        );
+        assert_err!(
+            row.restore_checkpoint_edited(|bytes| bytes.push(0)),
+            TwoMlsPqError::ArchiveInvalid
+        );
+        assert_err!(
+            row.restore_checkpoint_edited(|bytes| bytes.clear()),
+            TwoMlsPqError::ArchiveInvalid
+        );
+    }
+
+    /// Byte 1 is the classical suite's high byte: corrupting it makes the archived pair differ
+    /// from this build's pinned suite.
+    #[test]
+    fn restore_rejects_a_wrong_suite_header() {
+        let row = established_initiator();
+        assert_ok!(row.restore_checkpoint_edited(|_| {}));
+        assert_err!(
+            row.restore_checkpoint_edited(|bytes| bytes[1] ^= 0x01),
+            TwoMlsPqError::ArchiveInvalid
+        );
+    }
+
+    /// The staple's first byte must be one of the known staple forms.
+    #[test]
+    fn restore_rejects_malformed_staple() {
+        let row = established_initiator();
+        let bytes = rewrite_body(&row.checkpoint, |wire| wire.current_staple = vec![0xFF]);
+        assert_err!(
+            row.restore_checkpoint_edited(|checkpoint| *checkpoint = bytes),
+            TwoMlsPqError::ArchiveInvalid
+        );
+        let unchanged = rewrite_body(&row.checkpoint, |_| {});
+        assert_ok!(row.restore_checkpoint_edited(|checkpoint| *checkpoint = unchanged));
+    }
+
+    /// The bootstrap twin-field invariant: the public KP bytes may never outlive the private
+    /// half. (The reverse, secret alone, is the legitimate mid-A.3 window and is admitted.)
+    #[test]
+    fn restore_rejects_bootstrap_kp_without_secret() {
+        let row = test_fixtures::rust_migration("bare-initiator");
+        let unchanged = rewrite_body(&row.checkpoint, |wire| {
+            assert!(wire.bootstrap_kp.is_some());
+            assert!(wire.bootstrap_kp_secret.is_some());
+        });
+        assert_ok!(row.restore_checkpoint_edited(|checkpoint| *checkpoint = unchanged));
+        let torn = rewrite_body(&row.checkpoint, |wire| wire.bootstrap_kp_secret = None);
+        assert_err!(
+            row.restore_checkpoint_edited(|checkpoint| *checkpoint = torn),
+            TwoMlsPqError::ArchiveInvalid
+        );
+    }
+
+    /// The acceptor's pinned commitment is length-checked on decode.
+    #[test]
+    fn restore_rejects_wrong_length_bootstrap_commitment() {
+        let row = test_fixtures::rust_migration("established-acceptor");
+        let unchanged = rewrite_body(&row.checkpoint, |wire| {
+            assert_eq!(
+                wire.expected_bootstrap_kp_commitment.as_ref().map(Vec::len),
+                Some(32)
+            );
+        });
+        assert_ok!(row.restore_checkpoint_edited(|checkpoint| *checkpoint = unchanged));
+        let short = rewrite_body(&row.checkpoint, |wire| {
+            wire.expected_bootstrap_kp_commitment = Some(vec![0u8; 31]);
+        });
+        assert_err!(
+            row.restore_checkpoint_edited(|checkpoint| *checkpoint = short),
+            TwoMlsPqError::ArchiveInvalid
+        );
+    }
+
+    /// The version byte is pinned: raising it is legal only with a real layout change, and
+    /// every release's stored rows (v2, v3, v4) keep restoring.
+    #[test]
+    fn session_archive_version_is_pinned() {
+        assert_eq!(SESSION_ARCHIVE_VERSION, 4);
+        assert_eq!(established_initiator().checkpoint[0], 4);
+        let mut versions = std::collections::BTreeSet::new();
+        for release in ["v0.15.0", "v0.16.0", "v0.21.0"] {
+            let row = test_fixtures::point(release, "p3-steady", "initiator");
+            versions.insert(row.checkpoint[0]);
+            assert_ok!(row.restore());
+        }
+        assert_eq!(versions, [3, 4].into_iter().collect());
+    }
+
+    /// The checkpoint relabelled v2: the same body with no tail.
+    fn as_v2(checkpoint: &[u8]) -> Vec<u8> {
+        let mut rest = &checkpoint[HEADER_LEN..];
+        let body = assert_ok!(SessionArchive::mls_decode(&mut rest));
+        let mut out = checkpoint[..HEADER_LEN].to_vec();
+        out[0] = 2;
+        assert_ok!(body.mls_encode(&mut out));
+        out
+    }
+
+    /// A v2 blob is a v4 body with nothing after it, so a row with an empty tail still
+    /// restores relabelled as one.
+    #[test]
+    fn v2_layout_restores() {
+        let row = established_initiator();
+        assert_ok!(row.restore_checkpoint_edited(|checkpoint| *checkpoint = as_v2(checkpoint)));
+    }
+}

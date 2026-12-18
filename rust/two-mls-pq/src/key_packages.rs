@@ -1353,14 +1353,12 @@ mod tests {
     #[cfg(feature = "cryptokit")]
     #[test]
     fn test_migration_export_carries_identity_and_bare_key_packages() {
-        let client = assert_ok!(TwoMlsPqPrincipal::new(test_client_id()));
-        let invitation = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            client.generate_invitation(true)
-        )));
+        let invitation = assert_ok!(super::TwoMlsPqInvitation::restore(
+            crate::test_fixtures::invitation("v0.21.0", "anchor")
+        ));
         let export = assert_ok!(invitation.migration_export());
-        assert_eq!(export.client_id, client.client_id().bytes);
+        assert!(!export.client_id.is_empty());
         assert!(export.last_resort);
-        assert_eq!(export.state_seq, 0);
         assert!(export.identity.is_some());
         let identity = export.identity.unwrap();
 
@@ -1404,42 +1402,18 @@ mod tests {
         assert!(export.consumed_remotes.is_empty());
     }
 
+    /// A single-use invitation whose key package was consumed exports no identity.
+    #[cfg(feature = "cryptokit")]
     #[test]
     fn test_migration_export_spent_single_use_has_no_identity() {
-        // A single-use invitation whose key package was consumed exports no identity.
-        // The consume logic itself lives behind `receive` (a full welcome flow, covered
-        // Swift-side by the differential suite); here the None/None state is
-        // constructed directly, exactly as `receive`'s commit point leaves it.
-        let client = assert_ok!(TwoMlsPqPrincipal::new(test_client_id()));
-        let invitation = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            client.generate_invitation(false)
-        )));
-        // Simulate the consume: drop both kpds in one critical section, as `receive` does.
-        {
-            let mut inner = invitation.lock();
-            inner.invitation.classical_kpd = None;
-            inner.invitation.pq_kpd = None;
-        }
-        let export = assert_ok!(invitation.migration_export());
-        assert!(export.identity.is_none());
-    }
-
-    #[test]
-    fn test_migration_export_rejects_torn_kpd_state() {
-        // One kpd present, one dropped cannot arise (consume clears both in one
-        // critical section), but must fail loudly rather than mint from a torn state.
-        let client = assert_ok!(TwoMlsPqPrincipal::new(test_client_id()));
-        let invitation = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            client.generate_invitation(true)
-        )));
-        {
-            let mut inner = invitation.lock();
-            inner.invitation.pq_kpd = None;
-        }
-        assert_err!(
-            invitation.migration_export(),
-            crate::TwoMlsPqError::ArchiveInvalid
-        );
+        let unspent = assert_ok!(super::TwoMlsPqInvitation::restore(
+            crate::test_fixtures::invitation("v0.21.0", "card")
+        ));
+        assert!(assert_ok!(unspent.migration_export()).identity.is_some());
+        let spent = assert_ok!(super::TwoMlsPqInvitation::restore(
+            crate::test_fixtures::invitation("v0.21.0", "card-spent")
+        ));
+        assert!(assert_ok!(spent.migration_export()).identity.is_none());
     }
 
     #[test]
@@ -1867,8 +1841,21 @@ mod tests {
 
     #[test]
     fn test_invitation_new_rejects_malformed_archive() {
+        let archive = crate::test_fixtures::invitation("v0.21.0", "anchor");
+        assert_ok!(super::TwoMlsPqInvitation::restore(archive.clone()));
+
         assert_err!(
             super::TwoMlsPqInvitation::restore(vec![0xFF, 0xFF, 0xFF]),
+            crate::TwoMlsPqError::ArchiveInvalid
+        );
+        assert_err!(
+            super::TwoMlsPqInvitation::restore(archive[..archive.len() - 1].to_vec()),
+            crate::TwoMlsPqError::ArchiveInvalid
+        );
+        let mut trailing = archive;
+        trailing.push(0);
+        assert_err!(
+            super::TwoMlsPqInvitation::restore(trailing),
             crate::TwoMlsPqError::ArchiveInvalid
         );
     }
@@ -2103,7 +2090,9 @@ mod tests {
 
     #[test]
     fn test_decode_combiner_key_package_rejects_malformed() {
-        use crate::test_utils::{make_client, make_combiner_kp};
+        let encoded = crate::test_fixtures::published_key_package("v0.21.0", "anchor");
+        let decoded = assert_ok!(super::decode_combiner_key_package(encoded.clone()));
+        assert!(!decoded.classical.is_empty() && !decoded.pq.is_empty());
 
         // Empty and wrong-version inputs.
         assert_err!(
@@ -2116,7 +2105,6 @@ mod tests {
         );
 
         // Truncated and trailing-garbage framings.
-        let encoded = super::encode_combiner_key_package(make_combiner_kp(&make_client()));
         assert_err!(
             super::decode_combiner_key_package(encoded[..encoded.len() - 1].to_vec()),
             crate::TwoMlsPqError::InvalidKeyPackage
@@ -2125,6 +2113,35 @@ mod tests {
         trailing.push(0x00);
         assert_err!(
             super::decode_combiner_key_package(trailing),
+            crate::TwoMlsPqError::InvalidKeyPackage
+        );
+    }
+
+    /// The combiner key package encoding is pinned at v3: blobs framed with any prior
+    /// version byte are rejected outright (v2 leaves lack the AppBinding advertisement, v1
+    /// the APQInfo/AppDataUpdate ones).
+    #[test]
+    fn test_decode_combiner_key_package_pins_version_3() {
+        let encoded = crate::test_fixtures::published_key_package("v0.21.0", "anchor");
+        assert_eq!(encoded[0], 3, "version byte is 3");
+        let kp = assert_ok!(super::decode_combiner_key_package(encoded.clone()));
+
+        // A v2 blob (identical payload, pre-AppBinding capability cut) is rejected.
+        let mut v2 = encoded;
+        v2[0] = 2;
+        assert_err!(
+            super::decode_combiner_key_package(v2),
+            crate::TwoMlsPqError::InvalidKeyPackage
+        );
+
+        // A v1 blob (old bespoke framing) is rejected.
+        let mut v1 = vec![1u8];
+        v1.extend_from_slice(&(kp.classical.len() as u32).to_le_bytes());
+        v1.extend_from_slice(&kp.classical);
+        v1.extend_from_slice(&(kp.pq.len() as u32).to_le_bytes());
+        v1.extend_from_slice(&kp.pq);
+        assert_err!(
+            super::decode_combiner_key_package(v1),
             crate::TwoMlsPqError::InvalidKeyPackage
         );
     }

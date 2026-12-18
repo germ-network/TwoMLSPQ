@@ -345,8 +345,20 @@ mod tests {
 
     use super::wire::InvitationArchive;
     use super::*;
-    use crate::test_utils::make_client;
     use crate::{assert_err, assert_ok};
+
+    /// The invitation blob inside a stored archive, and the archive around an edited blob.
+    fn split(archive: &[u8]) -> (InvitationArchive, Vec<u8>) {
+        use mls_rs::mls_rs_codec::MlsDecode;
+        let wire = assert_ok!(InvitationArchive::mls_decode(&mut &*archive));
+        let framed = wire.invitation.clone();
+        (wire, framed)
+    }
+
+    fn rewrap(mut wire: InvitationArchive, framed: Vec<u8>) -> Vec<u8> {
+        wire.invitation = framed;
+        assert_ok!(wire.mls_encode_to_vec())
+    }
 
     /// The v4 prerelease hard cut (the AppBinding capability cut): a stale-version
     /// invitation blob must be rejected at restore — loudly, instead of resurfacing
@@ -354,16 +366,20 @@ mod tests {
     /// pre-AppBinding key package (whose republished blob would wear the current
     /// `COMBINER_KEY_PACKAGE_VERSION` byte). The layout is unchanged across v3 → v4, so
     /// only the version byte gates — this pins that it does. Companion of the combiner
-    /// key package's version pin (`test_combiner_kp_v3_round_trips_and_rejects_prior_versions`).
+    /// key package's version pin (`test_decode_combiner_key_package_pins_version_3`).
     #[test]
     fn test_restore_rejects_stale_invitation_version() {
-        let client = make_client();
-        let inv = assert_ok!(generate_combiner_invitation(client.combiner(), true));
-        let mut framed = assert_ok!(inv.encode());
+        let archive = crate::test_fixtures::invitation("v0.21.0", "anchor");
+        let (wire, mut framed) = split(&archive);
+        let (control, _) = split(&archive);
         // Pin the current cut (update alongside the const's changelog comment):
         // v2 added the bootstrap-commitment routing table.
         assert_eq!(framed[0], 2);
         assert_eq!(framed[0], INVITATION_VERSION);
+        assert_ok!(crate::key_packages::TwoMlsPqInvitation::restore(rewrap(
+            control,
+            framed.clone()
+        )));
 
         // A pre-floor-reset blob (the v0.3.0-era AppBinding cut wore byte 4):
         // identical layout, stale version byte. The framed decoder is the choke
@@ -376,19 +392,31 @@ mod tests {
 
         // …and through the public boundary: an otherwise-valid archive wrapping the
         // stale blob fails `TwoMlsPqInvitation::restore` the same way.
-        let archive = assert_ok!(InvitationArchive {
-            state_seq: 0,
-            invitation: framed,
-            consumed: Vec::new(),
-            spawned: Vec::new(),
-            processed: Vec::new(),
-            bootstrap_commitments: Vec::new(),
-        }
-        .mls_encode_to_vec()
-        .map_err(|_| TwoMlsPqError::ArchiveInvalid));
         assert_err!(
-            crate::key_packages::TwoMlsPqInvitation::restore(archive),
+            crate::key_packages::TwoMlsPqInvitation::restore(rewrap(wire, framed)),
             TwoMlsPqError::ArchiveInvalid
         );
+    }
+
+    /// One kpd present, one dropped cannot arise (a consume clears both in one critical
+    /// section), but must fail loudly rather than mint from a torn state.
+    #[cfg(feature = "cryptokit")]
+    #[test]
+    fn test_migration_export_rejects_torn_kpd_state() {
+        let archive = crate::test_fixtures::invitation("v0.21.0", "anchor");
+        let (wire, framed) = split(&archive);
+        let mut invitation = assert_ok!(CombinerInvitation::decode(&framed));
+        assert!(invitation.classical_kpd.is_some() && invitation.pq_kpd.is_some());
+        assert_ok!(
+            assert_ok!(crate::key_packages::TwoMlsPqInvitation::restore(archive))
+                .migration_export()
+        );
+
+        invitation.pq_kpd = None;
+        let torn = assert_ok!(crate::key_packages::TwoMlsPqInvitation::restore(rewrap(
+            wire,
+            assert_ok!(invitation.encode())
+        )));
+        assert_err!(torn.migration_export(), TwoMlsPqError::ArchiveInvalid);
     }
 }

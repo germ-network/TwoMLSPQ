@@ -13,6 +13,8 @@ mod test_macros;
 #[cfg(test)]
 mod demo;
 #[cfg(test)]
+mod test_fixtures;
+#[cfg(test)]
 mod test_utils;
 
 pub use session::TwoMlsPqSession;
