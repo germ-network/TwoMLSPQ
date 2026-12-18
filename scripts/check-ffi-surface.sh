@@ -16,8 +16,9 @@ surface() {
 		sed -E 's/^(public|open) (struct|enum|class|protocol) ([A-Za-z0-9_]+).*/\2 \3/' |
 		grep -v '^struct FfiConverter' | sort -u
 	echo "## Wrapper declarations"
-	grep -rE '^\s*public ' Sources/TwoMLSPQ --include='*.swift' |
-		sed -E 's/\s*\{?\s*$//; s/^([^:]+):\s*/\1: /' | sort
+	grep -rEH '(^|[[:space:]])(public|open)[[:space:]]' Sources/TwoMLSPQ --include='*.swift' |
+		grep -Ev '^[^:]*:[[:space:]]*//' |
+		sed -E 's/[[:space:]]*\{?[[:space:]]*$//; s/^([^:]+):[[:space:]]*/\1: /' | sort
 }
 
 if [[ ${1:-} == "--update" ]]; then

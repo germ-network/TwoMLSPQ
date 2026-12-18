@@ -29,7 +29,9 @@ final class MigrationSurfaceTests: XCTestCase {
 		// A row the wrapper cannot restore is discarded, never half-read.
 		var torn = persisted
 		torn.checkpoint = Data(torn.checkpoint.prefix(torn.checkpoint.count / 2))
-		XCTAssertThrowsError(try PQSession(persisted: torn))
+		XCTAssertThrowsError(try PQSession(persisted: torn)) { error in
+			XCTAssertEqual((error as? SessionError)?.code, .archiveInvalid)
+		}
 
 		// `PQInvitationArchive` keeps its Codable shape too.
 		let archive = try JSONDecoder().decode(

@@ -49,18 +49,18 @@ struct SessionMigrationPskEntry
 struct SessionMigrationRotationCandidate
 struct SessionMigrationStagedUpdate
 ## Wrapper declarations
-Sources/TwoMLSPQ/PQSession.swift: 		public init(core: Data?, checkpoint: Data) 
-Sources/TwoMLSPQ/PQSession.swift: 		public var checkpoint: Data
-Sources/TwoMLSPQ/PQSession.swift: 		public var core: Data?
-Sources/TwoMLSPQ/PQSession.swift: 	public func migrationExport() throws(SessionError) -> MigrationExport 
-Sources/TwoMLSPQ/PQSession.swift: 	public func migrationExport() throws(SessionError) -> SessionMigrationExport 
-Sources/TwoMLSPQ/PQSession.swift: 	public init(bytes: Data) 
-Sources/TwoMLSPQ/PQSession.swift: 	public init(persisted: PQInvitationArchive) throws(SessionError) 
-Sources/TwoMLSPQ/PQSession.swift: 	public init(persisted: Persisted) throws(SessionError) 
-Sources/TwoMLSPQ/PQSession.swift: 	public struct Persisted: Codable, Sendable 
-Sources/TwoMLSPQ/PQSession.swift: 	public typealias Persisted = PQInvitationArchive
-Sources/TwoMLSPQ/PQSession.swift: 	public var bytes: Data
-Sources/TwoMLSPQ/PQSession.swift: 	public var localSessionId: GroupID? 
-Sources/TwoMLSPQ/PQSession.swift: public struct PQInvitation 
-Sources/TwoMLSPQ/PQSession.swift: public struct PQInvitationArchive: Codable, Sendable 
-Sources/TwoMLSPQ/PQSession.swift: public struct PQSession 
+Sources/TwoMLSPQ/PQSession.swift: public func migrationExport() throws(SessionError) -> MigrationExport
+Sources/TwoMLSPQ/PQSession.swift: public func migrationExport() throws(SessionError) -> SessionMigrationExport
+Sources/TwoMLSPQ/PQSession.swift: public init(bytes: Data)
+Sources/TwoMLSPQ/PQSession.swift: public init(core: Data?, checkpoint: Data)
+Sources/TwoMLSPQ/PQSession.swift: public init(persisted: PQInvitationArchive) throws(SessionError)
+Sources/TwoMLSPQ/PQSession.swift: public init(persisted: Persisted) throws(SessionError)
+Sources/TwoMLSPQ/PQSession.swift: public struct PQInvitation
+Sources/TwoMLSPQ/PQSession.swift: public struct PQInvitationArchive: Codable, Sendable
+Sources/TwoMLSPQ/PQSession.swift: public struct PQSession
+Sources/TwoMLSPQ/PQSession.swift: public struct Persisted: Codable, Sendable
+Sources/TwoMLSPQ/PQSession.swift: public typealias Persisted = PQInvitationArchive
+Sources/TwoMLSPQ/PQSession.swift: public var bytes: Data
+Sources/TwoMLSPQ/PQSession.swift: public var checkpoint: Data
+Sources/TwoMLSPQ/PQSession.swift: public var core: Data?
+Sources/TwoMLSPQ/PQSession.swift: public var localSessionId: GroupID?

@@ -100,10 +100,10 @@ let package = Package(
 		// NO dependencies — Foundation only; must never depend on TwoMLSPQBinding.
 		.target(name: "TwoMLSPQTypes"),
 		// The generated UniFFI binding (`two_mls_pq.swift`, owning its own `RustBuffer` from
-		// `two_mls_pqFFI`). An INTERNAL target — not vended — so its `@unchecked Sendable`
-		// interface classes never reach a public consumer; the `TwoMLSPQ` wrapper types are
-		// the only supported handles, and the migration export records they return. Kept a distinct module so its generated `PrincipalState`/
-		// `SideBandSealing`/… don't collide with the wrapper's currency types of the same name.
+		// `two_mls_pqFFI`). A target no product vends directly: its `@unchecked Sendable`
+		// interface classes stay behind the `TwoMLSPQ` wrapper types, whose `migrationExport()`
+		// results are the only binding records a consumer receives. A distinct module so the
+		// generated names stay out of the wrapper's namespace.
 		.target(
 			name: "TwoMLSPQBinding",
 			dependencies: ["TwoMLSPQrs"]
