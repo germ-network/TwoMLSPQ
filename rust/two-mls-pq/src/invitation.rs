@@ -264,6 +264,29 @@ mod tests {
         );
     }
 
+    /// An invitation blob whose cipher-suite pair is not this build's declared suite is
+    /// rejected at restore, even when the version byte and layout are current.
+    #[test]
+    fn test_restore_rejects_wrong_suite() {
+        let archive = crate::test_fixtures::invitation("v0.21.0", "anchor");
+        let (wire, mut framed) = split(&archive);
+        let (control, _) = split(&archive);
+        assert_ok!(crate::key_packages::TwoMlsPqInvitation::restore(rewrap(
+            control,
+            framed.clone()
+        )));
+
+        framed[1] ^= 0xFF;
+        assert_err!(
+            CombinerInvitation::decode(&framed),
+            TwoMlsPqError::ArchiveInvalid
+        );
+        assert_err!(
+            crate::key_packages::TwoMlsPqInvitation::restore(rewrap(wire, framed)),
+            TwoMlsPqError::ArchiveInvalid
+        );
+    }
+
     #[cfg(feature = "cryptokit")]
     fn encode(invitation: &CombinerInvitation) -> Result<Vec<u8>> {
         let mut out = vec![INVITATION_VERSION];

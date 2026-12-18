@@ -19,7 +19,10 @@ final class MigrationSurfaceTests: XCTestCase {
 			PQSession.Persisted.self, from: try resource("session-v0.21.0-initiator"))
 		XCTAssertFalse(persisted.checkpoint.isEmpty)
 		let session = try PQSession(persisted: persisted)
-		XCTAssertFalse(try XCTUnwrap(session.localSessionId).isEmpty)
+		// Rows are keyed by the classical id: p3-steady's recorded initiator `sendGroupId`.
+		let classicalId = try XCTUnwrap(
+			Data(base64Encoded: "ej5u80IlL3CA5+GKBOUkqVceMfTBmMVQd4uG9SijqyQ="))
+		XCTAssertEqual(session.localSessionId, classicalId)
 
 		// The export is what `SessionMigrator.mint` consumes.
 		let export = try session.migrationExport()

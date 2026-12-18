@@ -56,8 +56,7 @@ change. mls-rs error types never cross the FFI boundary. The wrapper translates 
 - `ArchiveInvalid` → `.archiveInvalid`. The row or its slots are malformed, torn or foreign.
   Discard the artifact.
 - `Mls` at **restore** → `.internalError`: state that cannot be decoded.
-- `Mls` at **export** → `.checkpointPending`: the export hit a torn in-memory state. Reload the row
-  from storage and export again. Retryable.
+- `Mls` at **export** → `.checkpointPending`: an internal MLS failure during export. The row is kept.
 - `SessionNotReady` → `.sequenceViolation`.
 - `UnsupportedCipherSuite`, `CipherSuiteMismatch`, `InvalidKeyPackage` and the rest map to the
   `SessionError` code of the same name, except `PskBinding` → `.internalError`, `PqNotAvailable` →

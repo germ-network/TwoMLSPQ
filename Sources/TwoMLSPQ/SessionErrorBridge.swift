@@ -1,5 +1,5 @@
 //
-//  SessionError+TwoMLSPQBinding.swift
+//  SessionErrorBridge.swift
 //  TwoMLSPQ
 //
 //  Total translation of the TwoMLSPQ backend's error cases into the abstract
@@ -11,12 +11,12 @@ import Foundation
 import TwoMLSPQBinding
 import TwoMLSPQTypes
 
-/// The wrapper entry point an error escaped from. The crate's `Mls` and `SessionNotReady`
-/// mean different things at the two.
+/// The wrapper entry point an error escaped from. The crate's `Mls` means something
+/// different at each.
 enum PQErrorSurface {
 	/// Restoring a stored row: an `Mls` here is state that cannot be decoded.
 	case restore
-	/// Exporting a restored row: an `Mls` here asks for a reload and a retry.
+	/// Exporting a restored row: an `Mls` here is an internal MLS failure, and the row is kept.
 	case migrationExport
 }
 
@@ -37,7 +37,7 @@ extension SessionError {
 				case .migrationExport:
 					code = .checkpointPending
 					detail =
-						"the export hit a torn in-memory state; reload the row and export again."
+						"an internal MLS failure during export; the row is kept."
 				case .restore:
 					code = .internalError
 				}

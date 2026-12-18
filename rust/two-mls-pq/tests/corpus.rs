@@ -239,7 +239,15 @@ fn every_session_row_exports() -> Res {
                 ledger_entries += 1;
             }
         } else {
-            assert!(export.is_err(), "{} exported", row.label);
+            assert!(
+                matches!(
+                    export.as_ref().err(),
+                    Some(two_mls_pq::TwoMlsPqError::ArchiveInvalid)
+                ),
+                "{}: expected ArchiveInvalid, got {:?}",
+                row.label,
+                export.as_ref().err()
+            );
             refused += 1;
         }
     }

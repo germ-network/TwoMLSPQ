@@ -120,30 +120,13 @@ struct SessionInner {
     /// Whose move the PQ side-band is: the initiator owes the A.3 bootstrap; thereafter
     /// completing an operation passes the turn to the peer.
     pq_turn_mine: bool,
-    /// Set when applying a peer's bind staple failed AFTER the round's secret was consumed
-    /// (`apply_bind` past its `take` of `pq_inflight`). The staple re-rides every frame and
-    /// can never apply now, so every inbound frame carrying it fails before its app message
-    /// — receiving is broken while sending still works. In-memory only (inbound processing
-    /// persists on success, so this is never written to a blob), which is exactly why it
-    /// heals on restore: reloading the last persisted state predates the failed take. Read
-    /// by `pq_receive_broken`; a host decides how fatal that is (see
-    /// [`TwoMlsPqError::BindApplyFailed`]).
-    ///
-    /// Its in-memory-ness is a CONSEQUENCE, not a free choice: it holds only because
-    /// `process_incoming_with` persists on success only. A change to that rule silently
-    /// turns the heal-on-restore property into a lie — contrast `pq_wedged`, which rides the
-    /// archive precisely because its closures do not have that property.
-    bind_apply_broken: bool,
     /// Which PQ round failed PAST ITS POINT OF NO RETURN (`past_no_return`), if one has.
-    /// Refuses every PQ side-band door with [`TwoMlsPqError::BindTriggerFailed`] thereafter,
-    /// so a wedged session says so instead of answering the retriable `SessionNotReady` — or,
-    /// at the A.3 door, the `DuplicateSideBand` that reports a round which never closed as
-    /// already done. Read by `pq_side_band_wedged`.
+    /// The archive records it beside the torn state it describes.
     ///
-    /// ARCHIVED, and that is the whole difference from `bind_apply_broken` above. These
-    /// triggers run inside `mutate_and_persist`, which pushes even on `Err` because their
-    /// partial mutations are real — a spent application generation, a consumed exporter leaf
-    /// and its watermark, an applied ML-KEM commit and the `owed_bind` reservation it made.
+    /// ARCHIVED. These triggers ran inside `mutate_and_persist`, which pushes even on `Err`
+    /// because their partial mutations are real — a spent application generation, a consumed
+    /// exporter leaf and its watermark, an applied ML-KEM commit and the `owed_bind`
+    /// reservation it made.
     /// The tear is therefore IN the blob, and a verdict that did not ride beside it would
     /// restore a session that reports healthy and deadlocks. Skipping the push instead would
     /// not help: it does not undo the mutation, it only delays capture, and the very next

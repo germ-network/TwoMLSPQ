@@ -320,8 +320,7 @@ pub(crate) mod archive_wire {
         /// `WirePqInflight.kind`: `0` A.3 bootstrap, `1` A.4 ratchet, `2` A.5 re-key.
         /// Unknown tags are rejected as `ArchiveInvalid`, as that `kind` is.
         ///
-        /// ARCHIVED — and this is the whole difference from `bind_apply_broken`, which is
-        /// not — because the state it marks was written to a blob by the very push that
+        /// ARCHIVED because the state it marks was written to a blob by the very push that
         /// carried the `Err`: `mutate_and_persist` pushes on `Err` by design, its partial
         /// mutations being real. A latch that healed on restore would hand the honest label
         /// back to the retriable lie the restored state still embodies.
@@ -736,8 +735,7 @@ fn session_from_wire(
         .map(|w| pq_inflight_from_wire(w, responder_wire_ct))
         .transpose()?;
     // The wedge verdict rides beside the torn state it describes, so a restore reproduces
-    // both — see `SessionInner::pq_wedged` for why this one is archived where
-    // `bind_apply_broken` is not. An unknown tag is a forged or corrupt archive.
+    // both — see `SessionInner::pq_wedged`. An unknown tag is a forged or corrupt archive.
     let pq_wedged = match tail.pq_wedged {
         None => None,
         Some(0) => Some(PqWedge::Bootstrap),
@@ -811,15 +809,8 @@ fn session_from_wire(
             // `wire.session_id` is vestigial (see the wire field) — read and dropped.
             state_seq: wire.state_seq,
             pq_turn_mine: wire.pq_turn_mine,
-            // Deliberately not archived and always restored clear: the wedge it marks is an
-            // in-memory apply failure, and restoring predates the failed take — so a restore
-            // IS the recovery (see `SessionInner::bind_apply_broken`).
-            bind_apply_broken: false,
-            // Restored from the tail, in deliberate contrast to `bind_apply_broken` above:
-            // that latch heals here because inbound processing persists on success only, so
-            // the blob predates the failed take. A wedged TRIGGER has no such luck — its
-            // closure persisted the tear on the way out — so the verdict must come back with
-            // it. That contrast is the design, not an inconsistency.
+            // A wedged trigger's closure persisted the tear on the way out, so the verdict
+            // must come back with it.
             pq_wedged,
             // The seal cache is live-only, so a restore restarts any chunking pass with a
             // fresh base — the frames themselves ride the archive, so re-sending resumes.

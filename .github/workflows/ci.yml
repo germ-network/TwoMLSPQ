@@ -177,8 +177,9 @@ jobs:
             rust/target
           key: ${{ runner.os }}-cargo-${{ hashFiles('rust/**/Cargo.toml', 'rust/rust-toolchain.toml') }}
 
-      # The FULL suite — including every PQ (ML-KEM-768) path — on the portable aws-lc
-      # provider. The macos-cryptokit job runs the same suite on Apple CryptoKit.
+      # The archive-reader tests and the frozen-corpus restores on the portable aws-lc
+      # provider. The macos-cryptokit job runs the same suite on Apple CryptoKit, which also
+      # runs the exports.
       - name: Test (awslc)
         run: cargo test --features awslc
 
@@ -316,9 +317,11 @@ jobs:
       - name: Assert vendored binding is in sync
         run: git diff --exit-code Sources/TwoMLSPQBinding/two_mls_pq.swift
 
-      # The concrete/FFI-level suites (raw-FFI invitation flows + the total TwoMlsPqError →
-      # SessionError mapping) run here against the local xcframework; the abstract-surface
-      # suite lives in the AbstractTwoMLS consumer package, alongside the protocol conformances.
+      - name: Assert the exported surface matches the allowlist
+        run: bash scripts/check-ffi-surface.sh
+
+      # The wrapper suites run here against the local xcframework: the supported-surface
+      # test, the total TwoMlsPqError → SessionError mapping, and the frozen-corpus readers.
       - name: Test TwoMLSPQ (local xcframework)
         env:
           TWOMLSPQ_LOCAL_XCFRAMEWORK: "1"

@@ -109,12 +109,6 @@
 //!     declared suite (checked before any signer touches a provider, since
 //!     deriving through the wrong suite is unrecoverable, not a clean
 //!     failure) — `ArchiveInvalid`;
-//!   * `bind_apply_broken` (a torn receive path): in-memory only, since a
-//!     session restored from its persisted row is built by the converter
-//!     from those rows alone, which never recorded this flag. Still
-//!     reachable on the current process, and the native archive carries no
-//!     torn-receive verdict — `Mls` (retryable: reload from the persisted
-//!     row and export that instead);
 //!   * `initial_return_kp` set on a pre-establishment initiator: never
 //!     reachable from this product's own wrapper (only `setInitialAppPayload`
 //!     is ever called), so a live value is corrupt, not merely unusual —
@@ -1217,13 +1211,6 @@ impl TwoMlsPqSession {
         let mut inner = self.lock();
         let initiated = inner.expected_bootstrap_kp_commitment.is_none();
 
-        // `bind_apply_broken` is in-memory only: a restored session's
-        // converter never sets it from persisted rows, so it can only be
-        // live on the current process. Not corrupt — reload and export that
-        // row instead, so `Mls` (retryable), not `ArchiveInvalid`.
-        if inner.bind_apply_broken {
-            return Err(TwoMlsPqError::Mls);
-        }
         // `initial_return_kp` is never set by this product's own wrapper
         // (only `setInitialAppPayload` is ever called) — impossible, not
         // merely unreached, so a live value here is corrupt.

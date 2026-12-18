@@ -82,7 +82,8 @@ public struct PQSession {
 	/// slot has the higher sequence number.
 	///
 	/// - Throws: `SessionError` with `.archiveInvalid` when the row is malformed or its two
-	///   slots do not belong together.
+	///   slots do not belong together, or `.internalError` on an MLS failure while loading its
+	///   groups.
 	public init(persisted: Persisted) throws(SessionError) {
 		let restored: TwoMlsPqSession
 		do {
@@ -107,8 +108,8 @@ public struct PQSession {
 	/// The result is plaintext secret material: seal it, and never persist it unsealed.
 	/// The export succeeds only under the CryptoKit build.
 	///
-	/// - Throws: `SessionError` with `.checkpointPending` when the export must be redone from
-	///   a freshly reloaded row, or `.archiveInvalid` when the archived state is corrupt.
+	/// - Throws: `SessionError` with `.checkpointPending` on an internal MLS failure during
+	///   export (the row is kept), or `.archiveInvalid` when the archived state is corrupt.
 	public func migrationExport() throws(SessionError) -> SessionMigrationExport {
 		do {
 			return try base.migrationExport()
@@ -121,8 +122,8 @@ public struct PQSession {
 // MARK: - Invitation
 
 /// A stored invitation row: the bytes a release's invitation wrote. They hold the signing
-/// identity and key-package private material, so the bytes alone restore a receivable
-/// invitation. The invitation is one slot.
+/// identity and key-package private material, and are the whole row: the invitation has a
+/// single slot.
 public struct PQInvitationArchive: Codable, Sendable {
 	public var bytes: Data
 
@@ -142,6 +143,8 @@ public struct PQInvitation {
 		self.base = base
 	}
 
+	/// Restores a stored invitation row.
+	///
 	/// - Throws: `SessionError` with `.archiveInvalid` when the row is malformed.
 	public init(persisted: PQInvitationArchive) throws(SessionError) {
 		do {

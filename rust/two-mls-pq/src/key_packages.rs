@@ -178,63 +178,44 @@ pub fn decode_combiner_key_package(bytes: Vec<u8>) -> Result<CombinerKeyPackage>
     })
 }
 
-/// The receiving/holding side of a published combiner key package: a self-contained
-/// invitation that owns one key package's private material plus the signing identity, and
-/// can turn a remote initiator's welcome into a session with no live `TwoMlsPqPrincipal`. The
-/// Rust analogue of the classical `MLSInvitationClientV2`.
+/// A stored invitation: one published combiner key package's private material plus the
+/// signing identity, and the routing tables of the sessions it spawned. This crate reads
+/// the stored archive and exports it for migration. It never receives a welcome.
 ///
-/// The private key-package material lives here (not in a `TwoMlsPqPrincipal`); each `receive`
-/// rebuilds a stateless client from the archived invitation. A *last-resort* invitation can
-/// service multiple welcomes (its key package is retained), bounded only by the per-remote
-/// at-most-once guard; a *single-use* invitation accepts exactly one welcome, then drops its
-/// key package (a later `receive` fails `InvitationSpent`). A remote whose welcome has
-/// already been consumed is rejected with `DuplicateWelcome`.
-/// All of a `TwoMlsPqInvitation`'s mutable state, behind one lock so `receive` runs its
-/// whole critical section (checks → join → commit) under a single acquisition — no
-/// cross-lock ordering to reason about, and no rollback: every fallible step happens
-/// before the first field is mutated, so an error path leaves this untouched.
+/// A *last-resort* invitation retains its key package. A *single-use* invitation that was
+/// consumed has dropped it, so its export carries no identity.
+///
+/// All of a `TwoMlsPqInvitation`'s state, behind one lock.
 struct InvitationInner {
-    /// The self-contained invitation. A single-use invitation mutates it (the captured
-    /// key package is dropped once consumed); a last-resort one never does.
+    /// The self-contained invitation: signing identity and key-package material. A consumed
+    /// single-use invitation has dropped its key package.
     invitation: CombinerInvitation,
-    /// Remote client ids already turned into a session — the transport at-most-once guard.
-    /// A `BTreeSet` for deterministic encoding; persisted so the guard survives a restore.
+    /// Remote client ids already turned into a session — the at-most-once guard the archive
+    /// recorded. A `BTreeSet` for deterministic encoding.
     consumed: BTreeSet<Vec<u8>>,
-    /// The forward table: opaque spawn token → the spawned session's receive-group ids. A
-    /// replayed initial frame decodes to a token already here; the caller routes it to the
-    /// owning session instead of treating it as a fresh welcome. Persisted.
+    /// The forward table: opaque spawn token → the spawned session's receive-group ids.
     spawned: SpawnedGroups,
     /// The processed-welcome ledger: SHA-256 of each accepted welcome's exact bytes → the
-    /// spawned session's receive-group classical id. Welcomes cannot be assumed to arrive
-    /// exactly once; a re-delivered welcome resolves here (content-keyed — no host token
-    /// convention required, unlike `spawned`) instead of erroring or re-spawning. Persisted.
+    /// spawned session's receive-group classical id.
     processed: ProcessedWelcomes,
     /// The bootstrap-commitment routing table: `H(initiator's PQ bootstrap key package)` → the
-    /// spawned session's receive-group classical id. A KP′ that arrives as a §A.1 bootstrap
-    /// envelope (carrying no session id) self-routes here via `bootstrap_kp_group_id` instead of
-    /// needing a rendezvous side-band. Content-keyed like `processed`. Persisted.
+    /// spawned session's receive-group classical id.
     bootstrap_commitments: BootstrapCommitments,
-    /// Per-invitation monotonic mutation counter, bumped once per state-advancing call (a
-    /// successful `receive`). Serialized in the archive so it continues across a restore and
-    /// stamps each pushed blob. `u64` so it cannot overflow; the bump is a `checked_add` that
-    /// stops persisting rather than wrapping (the crate denies panic).
+    /// Per-invitation monotonic mutation counter as recorded in the archive.
     state_seq: u64,
 }
 
 #[derive(uniffi::Object)]
 pub struct TwoMlsPqInvitation {
-    // One lock over all mutable state (see `InvitationInner`): a single-use `receive`
-    // mutates the captured key package, the consumed set, the forward table, and the
-    // processed ledger together, so guarding them as one unit keeps the critical section
-    // atomic and rollback-free. Persisted fields survive `archive()`/restore.
+    // One lock over all state (see `InvitationInner`).
     inner: Mutex<InvitationInner>,
 }
 
 #[uniffi::export]
 impl TwoMlsPqInvitation {
-    /// Materialise a live invitation from its serialised archive bytes. Named `restore`,
-    /// not `new`: the state lives in the bytes and this mints none of it (mirrors the
-    /// session's `restore`).
+    /// Read an invitation from its serialised archive bytes. Named `restore`, not `new`:
+    /// the state lives in the bytes and this mints none of it (mirrors the session's
+    /// `restore`).
     #[uniffi::constructor]
     pub fn restore(archive: Vec<u8>) -> Result<Arc<Self>> {
         let (invitation, consumed, spawned, processed, bootstrap_commitments, state_seq) =
@@ -251,9 +232,8 @@ impl TwoMlsPqInvitation {
         }))
     }
 
-    /// Export this invitation as the migration payload for the twomlspq-swift mint path
-    /// (GER-2372 R2): everything `InvitationMigration.mintArchive` needs — the signing
-    /// identity and both halves' key-package material, plus the persisted routing tables.
+    /// Export this invitation as the migration payload: the signing identity and both
+    /// halves' key-package material, plus the persisted routing tables.
     /// `identity` is `None` once a single-use invitation has been consumed (its key-package
     /// material is gone); the caller then mints an `identity: nil` archive.
     ///
@@ -267,7 +247,7 @@ impl TwoMlsPqInvitation {
     /// key and the twomlspq-swift mint (CryptoKit-backed) rejects it as `archiveInvalid`.
     /// The key-package bytes are the BARE RFC 9420 `KeyPackage` (mls-rs's
     /// `KeyPackageData.key_package_bytes`), NOT the MLSMessage-framed form this object
-    /// publishes via `combiner_key_package`.
+    /// published.
     pub fn migration_export(&self) -> Result<MigrationExport> {
         use mls_rs::mls_rs_codec::MlsDecode;
 
@@ -394,8 +374,7 @@ impl TwoMlsPqInvitation {
 impl TwoMlsPqInvitation {
     /// Lock the invitation's single state cell, recovering from a poisoned mutex (the guarded
     /// data is plain records; a panic mid-update can't leave it torn). Every method takes this
-    /// one guard — `receive` holds it across its whole critical section, so there is no
-    /// cross-lock ordering and no rollback to reason about.
+    /// one guard, so there is no cross-lock ordering to reason about.
     fn lock(&self) -> std::sync::MutexGuard<'_, InvitationInner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }

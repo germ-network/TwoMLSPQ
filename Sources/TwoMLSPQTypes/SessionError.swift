@@ -129,9 +129,8 @@ public struct SessionError: Error, Sendable {
 		/// A session row that cannot be handled yet, though it is NOT KNOWN-CORRUPT — do NOT
 		/// discard or re-establish over it (that is `archiveInvalid`'s job). Two sources:
 		/// an archive whose checkpoint slot is not yet sealed (the downstream restore leaf's
-		/// nil-checkpoint guard, which retrying cannot heal on its own), and a migration
-		/// export that hit torn in-memory state (the export must be redone from a freshly
-		/// reloaded row).
+		/// nil-checkpoint guard, which retrying cannot heal on its own), and an internal MLS
+		/// failure during a migration export (the row is kept).
 		case checkpointPending
 		/// The remote key package's credential doesn't match the authenticated identity. The
 		/// invitation is NOT consumed.

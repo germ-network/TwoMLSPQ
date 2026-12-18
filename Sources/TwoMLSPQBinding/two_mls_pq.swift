@@ -688,9 +688,8 @@ public func FfiConverterTypeMlsCipherSuite_lower(_ value: MlsCipherSuite) -> UIn
 public protocol TwoMlsPqInvitationProtocol: AnyObject, Sendable {
     
     /**
-     * Export this invitation as the migration payload for the twomlspq-swift mint path
-     * (GER-2372 R2): everything `InvitationMigration.mintArchive` needs — the signing
-     * identity and both halves' key-package material, plus the persisted routing tables.
+     * Export this invitation as the migration payload: the signing identity and both
+     * halves' key-package material, plus the persisted routing tables.
      * `identity` is `None` once a single-use invitation has been consumed (its key-package
      * material is gone); the caller then mints an `identity: nil` archive.
      *
@@ -704,7 +703,7 @@ public protocol TwoMlsPqInvitationProtocol: AnyObject, Sendable {
      * key and the twomlspq-swift mint (CryptoKit-backed) rejects it as `archiveInvalid`.
      * The key-package bytes are the BARE RFC 9420 `KeyPackage` (mls-rs's
      * `KeyPackageData.key_package_bytes`), NOT the MLSMessage-framed form this object
-     * publishes via `combiner_key_package`.
+     * published.
      */
     func migrationExport() throws  -> MigrationExport
     
@@ -761,9 +760,9 @@ open class TwoMlsPqInvitation: TwoMlsPqInvitationProtocol, @unchecked Sendable {
 
     
     /**
-     * Materialise a live invitation from its serialised archive bytes. Named `restore`,
-     * not `new`: the state lives in the bytes and this mints none of it (mirrors the
-     * session's `restore`).
+     * Read an invitation from its serialised archive bytes. Named `restore`, not `new`:
+     * the state lives in the bytes and this mints none of it (mirrors the session's
+     * `restore`).
      */
 public static func restore(archive: Data)throws  -> TwoMlsPqInvitation  {
     return try  FfiConverterTypeTwoMlsPqInvitation_lift(try rustCallWithError(FfiConverterTypeTwoMlsPqError_lift) {
@@ -776,9 +775,8 @@ public static func restore(archive: Data)throws  -> TwoMlsPqInvitation  {
 
     
     /**
-     * Export this invitation as the migration payload for the twomlspq-swift mint path
-     * (GER-2372 R2): everything `InvitationMigration.mintArchive` needs — the signing
-     * identity and both halves' key-package material, plus the persisted routing tables.
+     * Export this invitation as the migration payload: the signing identity and both
+     * halves' key-package material, plus the persisted routing tables.
      * `identity` is `None` once a single-use invitation has been consumed (its key-package
      * material is gone); the caller then mints an `identity: nil` archive.
      *
@@ -792,7 +790,7 @@ public static func restore(archive: Data)throws  -> TwoMlsPqInvitation  {
      * key and the twomlspq-swift mint (CryptoKit-backed) rejects it as `archiveInvalid`.
      * The key-package bytes are the BARE RFC 9420 `KeyPackage` (mls-rs's
      * `KeyPackageData.key_package_bytes`), NOT the MLSMessage-framed form this object
-     * publishes via `combiner_key_package`.
+     * published.
      */
 open func migrationExport()throws  -> MigrationExport  {
     return try  FfiConverterTypeMigrationExport_lift(try rustCallWithError(FfiConverterTypeTwoMlsPqError_lift) {
@@ -3440,6 +3438,12 @@ public func FfiConverterTypeSessionMigrationPqWedgeKind_lower(_ value: SessionMi
 
 
 
+/**
+ * The archive readers raise only `Mls`, `InvalidKeyPackage`, `MissingWelcome`,
+ * `DecryptionFailed`, `SessionNotReady`, `ArchiveInvalid`, `UnsupportedCipherSuite`,
+ * `CipherSuiteMismatch`, `ApqInfoMismatch` and `AppBindingMismatch`. Every other variant is
+ * retained so the enum's ordinals stay stable, and nothing in this package raises it.
+ */
 public enum TwoMlsPqError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 
     
@@ -3509,17 +3513,14 @@ public enum TwoMlsPqError: Swift.Error, Equatable, Hashable, Foundation.Localize
     /**
      * A principal ClientId supplied for announcement on the wire is empty. Empty is
      * reserved: the rotation-commit discriminator is "empty authenticated_data = ratchet
-     * commit", so an empty id could never be announced or observed by the peer. Raised by
-     * `TwoMlsPqInvitation::receive(new_client_id: Some(vec![]))` and
-     * `prepare_to_encrypt(Some(<empty id>))` (which lazily admits the candidate).
+     * commit", so an empty id could never be announced or observed by the peer.
      */
     case InvalidClientId
     /**
      * An establishment identity failed to match: the remote's key package does not carry
-     * the identity the caller said it expects (`receive(expected_remote:)` — checked
-     * before any invitation state is claimed, so the invitation stays fully reusable),
-     * the welcome's creator leaf does not match the supplied key package, or an A.3
-     * bootstrap key package names a principal that is not the established peer.
+     * the identity the caller expected, the welcome's creator leaf does not match the
+     * supplied key package, or an A.3 bootstrap key package names a principal that is not
+     * the established peer.
      */
     case RemoteIdentityMismatch
     /**
@@ -3539,9 +3540,8 @@ public enum TwoMlsPqError: Swift.Error, Equatable, Hashable, Foundation.Localize
      */
     case ApqInfoMismatch
     /**
-     * `install_sink` was called on an object that already has a persistence sink. Install
-     * once, right after construction or restore — a second call would silently orphan the
-     * first sink (its store would go stale with no further pushes), so it fails fast instead.
+     * A persistence sink was installed on an object that already had one. Retained so the
+     * error enum's ordinals stay stable. Nothing in this package raises it.
      */
     case SinkAlreadyInstalled
     /**
@@ -3554,8 +3554,6 @@ public enum TwoMlsPqError: Swift.Error, Equatable, Hashable, Foundation.Localize
      * the classical halves only), the extension is present but undecodable, or an EMPTY
      * binding was supplied (reserved as invalid — an accidentally empty digest must not
      * mint a bound-to-nothing session; `None` is the unbound state).
-     * On `TwoMlsPqInvitation::receive` this is raised before any invitation state is
-     * claimed, so the invitation stays fully reusable for the genuine welcome.
      */
     case AppBindingMismatch
     /**
@@ -3570,56 +3568,36 @@ public enum TwoMlsPqError: Swift.Error, Equatable, Hashable, Foundation.Localize
      */
     case BindDischargeFailed
     /**
-     * Receiving on this session is broken: applying a peer's bind staple failed after
-     * the round's secret was consumed, so the staple — which the peer re-sends on every
-     * frame until its next commit, which evidence-gating now forbids it — can never
-     * apply, and every inbound frame carrying it fails before its app message is
-     * touched. SENDING still works. Unlike [`Self::BindDischargeFailed`] this is
-     * in-memory only (inbound processing persists on success), so restoring from the
-     * last persisted state recovers the round. Not reachable from an honest peer; how
-     * critical it is depends on what the session is for, which is why it is queryable
-     * (`pq_receive_broken`) rather than only thrown.
+     * Receiving on a session was broken: applying a peer's bind staple failed after the
+     * round's secret was consumed, so the staple can never apply. It was in-memory only,
+     * so restoring from the last persisted state recovered the round. Retained so the
+     * error enum's ordinals stay stable. Nothing in this package raises it.
      */
     case BindApplyFailed
     /**
-     * The A.3 bootstrap key package does not match the commitment pinned at
-     * establishment. The acceptor received `H(initiator's PQ keyPackage)` inside the
-     * signed establishment payload (threaded in via `receive(bootstrap_kp_commitment:)`),
-     * and the KP′ that arrived on the side-band hashes to something else — a substituted
-     * or tampered key package, never honest traffic (the initiator sends exactly the KP
-     * it committed to at `initiate`). Also raised for a malformed commitment supplied to
-     * `receive` (wrong length — it could never match anything). Rejected before any
-     * group is stood up, so the session state is untouched and the genuine KP′ still
-     * completes the round.
+     * The A.3 bootstrap key package did not match the commitment pinned at establishment
+     * (`H(initiator's PQ keyPackage)`, carried in the signed establishment payload): a
+     * substituted or tampered key package, never honest traffic. Retained so the error
+     * enum's ordinals stay stable. Nothing in this package raises it.
      */
     case BootstrapKpMismatch
     /**
-     * Contract 26, born-dedicated establishment. On the ACCEPTOR: a born-dedicated
-     * session tried to emit — `prepare_to_encrypt`/`encrypt`, `pending_outbound`,
-     * or a side-band take — before `install_establishment_envelope` supplied the
-     * signed delegation its staple must carry (an undelegated dedicated credential
-     * never reaches the wire). On the INITIATOR: a BARE welcome's creator leaf
-     * differs from the invitation identity — a born-dedicated welcome must arrive
-     * wrapped in the establishment handoff, so the un-enveloped form is rejected
-     * at the join, fail-closed, with nothing consumed.
+     * A born-dedicated session needed the signed establishment envelope that its staple
+     * must carry, and had none: an undelegated dedicated credential never reaches the wire.
+     * Retained so the error enum's ordinals stay stable. Nothing in this package raises it.
      */
     case EstablishmentEnvelopeRequired
     /**
-     * Contract 26. The approved re-feed's `expected_creator` — the dedicated
-     * client id the app read out of the VERIFIED delegation — does not match the
-     * welcome's actual creator leaf: the delegation is genuine but was issued for
-     * a different key than the session actually runs under. A security rejection,
-     * not a retry. The join is discarded whole (memory-only until the success
-     * persist), so nothing was consumed.
+     * The creator a verified delegation names does not match the welcome's actual creator
+     * leaf: the delegation is genuine but was issued for a different key than the session
+     * runs under. A security rejection, not a retry. Retained so the error enum's ordinals
+     * stay stable. Nothing in this package raises it.
      */
     case EstablishmentCreatorMismatch
     /**
-     * Contract 26. `install_establishment_envelope` was called with bytes that
-     * differ from an envelope already installed. One session gets exactly one
-     * envelope (its signatures bind this session's welcome; a second distinct
-     * envelope can only be a host bug), so the conflict is loud rather than a
-     * silent replace. Re-installing the SAME bytes is an idempotent no-op.
-
+     * A second, different establishment envelope was supplied to a session that already
+     * held one. Retained so the error enum's ordinals stay stable. Nothing in this package
+     * raises it.
      */
     case EstablishmentEnvelopeConflict
     /**
@@ -3660,20 +3638,15 @@ public enum TwoMlsPqError: Swift.Error, Equatable, Hashable, Foundation.Localize
      * round which never closed as already done. CLASSICAL MESSAGING IS UNAFFECTED: send and
      * receive both keep working and an already-reserved bind still discharges. Not
      * reachable from any honest flow (a peer-forced trigger failure is refused in the guard
-     * phase before anything is consumed); route to re-establishment. Queryable via
-     * `pq_side_band_wedged`.
+     * phase before anything is consumed); route to re-establishment.
      */
     case BindTriggerFailed
     /**
-     * `export_attachment_cek_recv` was asked for an epoch this session never ledgered
-     * (GER-1985): either the epoch predates `ATTACHMENT_LEDGER_WINDOW`'s retention, or
-     * `remember_recv_attachment_component` lost the race with a commit that advanced
-     * past it before capturing it (best-effort by design — see its doc comment).
-     * RETRIABLE from the app's perspective in neither sense of "try again now" (the
-     * component is gone for good once evicted or missed) nor "this frame is broken" (the
-     * frame itself decrypted fine) — it means the attachment behind this specific frame
-     * cannot be opened by this session and the app should treat the fetch as failed, not
-     * retry it against this session.
+     * An attachment key was requested for an epoch the session never ledgered: the epoch
+     * predates the ledger's retention, or a commit advanced past it before it was
+     * captured. The component is gone for good, so the attachment behind that frame
+     * cannot be opened by this session. Retained so the error enum's ordinals stay stable.
+     * Nothing in this package raises it.
      */
     case AttachmentComponentUnavailable
 
@@ -4555,7 +4528,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_two_mls_pq_checksum_method_mlsciphersuite_value() != 46029) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_migration_export() != 2687) {
+    if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_migration_export() != 6446) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_method_twomlspqsession_send_group_id() != 43311) {
@@ -4564,7 +4537,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_two_mls_pq_checksum_method_twomlspqsession_migration_export() != 61403) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_constructor_twomlspqinvitation_restore() != 48057) {
+    if (uniffi_two_mls_pq_checksum_constructor_twomlspqinvitation_restore() != 53107) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_constructor_twomlspqsession_restore() != 16632) {
