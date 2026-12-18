@@ -1,5 +1,7 @@
 # Protocol Flows
 
+> **Reference only.** This chapter describes the live engine that wrote the stored rows. This package only reads those rows: the operations named here are not part of its API (see the [API Reference](./api-reference.md)).
+
 The authoritative TwoMLSPQ / APQ protocol design: session establishment, the classical
 ratchet, and the three PQ side-band operations, as message sequence diagrams. Appendix A
 gives the granular MLS operations behind each.

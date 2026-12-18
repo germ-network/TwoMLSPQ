@@ -1,5 +1,7 @@
 # PSK Binding
 
+> **Reference only.** This chapter describes the live engine that wrote the stored rows. This package only reads those rows: the operations named here are not part of its API (see the [API Reference](./api-reference.md)).
+
 Three PSK chains tie the construction together. The **APQ-PSK** binds the two halves
 of one APQ group — this is what makes a send group hybrid: an attacker must break the
 classical half *and* the ML-KEM-768 half to break a session. The **cross-party

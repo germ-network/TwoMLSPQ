@@ -1,21 +1,19 @@
 # TwoMLSPQ
 
-Germ Network's implementation of 1:1 async, end-to-end encrypted messaging sessions,
-built on MLS. It implements a triple ratchet
-(symmetric encryption, asymmetric classical encryption, asymmetric PQ encryption) for forward
-secrecy and post-compromise security. It further bundles MLS handshake plane messages so that
-there is no dependency among in-flight messages, and applies header encryption to the bundle.
+Germ Network's 1:1 async, end-to-end encrypted messaging sessions, built on MLS (a triple
+ratchet with PQ, header-encrypted frames), as stored by the Rust engine. This package is the
+**migration reader**: it restores a stored Rust session or invitation row and exports its
+complete state so the native Swift engine can take it over. It runs no live sessions.
 
-This repository holds the whole stack: the Rust/UniFFI core under [`rust/`](rust/), and
-the hand-written Swift wrapper (**TwoMLSPQ**) that consumes it — `Package.swift`,
-[`Sources/`](Sources/), and [`Tests/`](Tests/) — at the top level. A wire change and its
-Swift adapter land in one PR, tested against a **local** xcframework build; there is no
-publish-a-release-to-test-an-integration step.
+This repository holds the Rust/UniFFI core under [`rust/`](rust/) and the hand-written Swift
+wrapper (**TwoMLSPQ**, plus the **TwoMLSPQMigrate** minter) that consumes it — `Package.swift`,
+[`Sources/`](Sources/), and [`Tests/`](Tests/) — at the top level. A change to the core and its
+Swift adapter land in one PR, tested against a **local** xcframework build.
 
 ## Documentation
 
-The full guide — concepts, the Combiner construction, cipher suites, the session
-lifecycle, wire format, PSK binding, and the API reference — is an mdBook under
+The guide — the archive-reader API reference, plus the protocol chapters (concepts, cipher
+suites, session lifecycle, wire format, PSK binding) that say what a stored row means — is an mdBook under
 [`book`](book/src/introduction.md). The chapters are plain Markdown, so you can read them
 directly on GitHub, or build the rendered site locally:
 
@@ -31,12 +29,13 @@ just book-serve        # serve at http://localhost:3000
 Package.swift            Swift package manifest (env-gated binaryTarget — see below)
 Sources/TwoMLSPQ/        Hand-written Swift wrapper (the vended library)
 Sources/TwoMLSPQBinding/ Vendored UniFFI binding (two_mls_pq.swift) — re-synced from bindings/
-Tests/                   Swift tests
+Tests/                   Swift tests (the migration readers, run against a frozen corpus)
 book/                    mdBook guide + API reference
+scripts/ffi-surface.txt  The allowlisted exported surface, checked by scripts/check-ffi-surface.sh
 scripts/                 iOS build tooling (buildIosDynamic.sh)
 rust/                    Cargo workspace (the terminal dependency):
-  apq/                   APQ Combiner layer (the {classical, pq} group pair, APQ-PSK, establishment)
-  two-mls-pq/            Core library (session orchestration, wire format, UniFFI surface)
+  apq/                   APQ Combiner layer, reduced to what restoring a stored group pair needs
+  two-mls-pq/            Core library (archive readers, migration export, UniFFI surface)
   uniffi-bindgen/        UniFFI binding generator
   fuzz/                  Fuzz targets
 bindings/                Generated Swift output (after a build; git-ignored)
@@ -55,7 +54,7 @@ the shipped Apple configuration.
 ```sh
 cd rust
 cargo build  --features awslc                                          # compile
-cargo test   --features awslc                           # run tests
+cargo test   --features awslc                           # run tests (the readers over the frozen corpus)
 cargo clippy --all-targets --features awslc -- -D warnings   # lint
 cargo fmt --all -- --check                                             # format check
 ```
@@ -90,8 +89,8 @@ one provider feature must be selected — there is no default:
   and runs only on a macOS 26+ host with the matching Xcode toolchain (it links a Swift
   bridge and is not cross-platform).
 - `awslc` — aws-lc for both halves; portable (Linux CI runs the full suite, including
-  every real ML-KEM-768 path, with it) and wire-compatible with `cryptokit` (`apq`'s
-  macOS test run includes cross-provider interop tests).
+  every real ML-KEM-768 path, with it) and reads the same stored rows as `cryptokit`.
+  `migration_export` succeeds only under `cryptokit`.
 
 ```sh
 cd rust
@@ -99,12 +98,7 @@ cargo test --features awslc   # any platform
 cargo test -p two-mls-pq --features cryptokit
 ```
 
-This tests:
-- ML-KEM-768 key package generation via `CryptoKitMlKemProvider`
-- Full APQ/Combiner session establishment with PQ groups using the real ML-KEM-768 cipher suite (0xFDEA)
-- Encrypt/decrypt through PQ groups
-- PSK chaining between classical and PQ group halves
-- Agent rotation through PQ groups
+This restores every row of the frozen corpus (`Tests/TwoMLSPQMigrateTests/Fixtures`), and exports each one.
 
 The CryptoKit ML-KEM provider lives in the `mls-rs-crypto-cryptokit` fork at
 `mls-rs-crypto-cryptokit/src/ml_kem.rs`; deterministic key derivation (needed for MLS
