@@ -4,6 +4,8 @@
 # `--update` rewrites the checked-in list after an intended change.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# A fixed collation, so the sorted list matches on every machine.
+export LC_ALL=C
 
 binding=Sources/TwoMLSPQBinding/two_mls_pq.swift
 expected=scripts/ffi-surface.txt
