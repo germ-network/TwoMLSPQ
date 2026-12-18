@@ -33,28 +33,6 @@ let twoMLSPQrs: Target =
 		checksum: "897071cf3ba8fd278c205aa13dcea3303dc01195167dc39e7eabc7510db51dee"
 	)
 
-// The deployed-pin differential run (scripts/differentialDeployed.sh) swaps in the pin's
-// binding, which predates the migration-export FFI — so `TwoMLSPQMigrate` and every test
-// that imports it cannot compile against it. Setting TWOMLSPQ_PIN_BINDING=1 drops those
-// (the migrate target keeps only its stub), leaving the FFI-level suites plus the
-// differential harness, which is all the pin run needs.
-let pinBinding = ProcessInfo.processInfo.environment["TWOMLSPQ_PIN_BINDING"] != nil
-
-// The deployed-pin differential run (scripts/differentialDeployed.sh) drives engine MAIN, so
-// it sets TWOMLSPQ_SWIFT_LOCAL to a local twomlspq-swift checkout and this manifest swaps the
-// ranged remote dependency for a path one. "release" or empty keep the released tag, for
-// pre/post comparison runs. The checkout's leaf directory MUST be named `twomlspq-swift`:
-// SwiftPM derives the package identity from the leaf, and the `.product(package:
-// "twomlspq-swift")` references below resolve by that identity.
-let swiftLocal = ProcessInfo.processInfo.environment["TWOMLSPQ_SWIFT_LOCAL"]
-	.flatMap { $0.isEmpty || $0 == "release" ? nil : $0 }
-let twomlspqSwiftDependency: Package.Dependency = swiftLocal.map {
-	.package(path: $0)
-} ?? .package(
-	url: "https://github.com/germ-network/twomlspq-swift.git",
-	from: "0.3.0"
-)
-
 let package = Package(
 	name: "TwoMLSPQ",
 	// Import/link floors. The PQ backend's ML-KEM paths additionally require
@@ -103,9 +81,11 @@ let package = Package(
 		// `SessionMigration`). 0.3.0 is the first release that takes the per-group
 		// signing keys and deployed-state inputs this export carries; its transitive
 		// deps (swift-mls, swift-secret-bytes, swift-crypto, GermConvenience) resolve
-		// automatically. Redirected to a local main checkout when TWOMLSPQ_SWIFT_LOCAL
-		// is set (see above).
-		twomlspqSwiftDependency,
+		// automatically.
+		.package(
+			url: "https://github.com/germ-network/twomlspq-swift.git",
+			from: "0.3.0"
+		),
 		// Declared directly (not just transitively through twomlspq-swift) because
 		// the migrate targets import their products. Library deps stay ranged
 		// (`upToNextMinor`) — an exact pin here is what forces a coordinated
@@ -120,7 +100,7 @@ let package = Package(
 		.package(
 			url: "https://github.com/germ-network/swift-secret-bytes.git",
 			from: "0.5.0"
-		)
+		),
 	],
 	targets: [
 		// The public product: the hand-written concrete PQ types, top-level in this module
@@ -163,11 +143,7 @@ let package = Package(
 				// lives in swift-mls's MLSCrypto, its `MLS` namespace in MLSCodec.
 				.product(name: "MLSCrypto", package: "swift-mls"),
 				.product(name: "MLSCodec", package: "swift-mls"),
-			],
-			// The two migrators are main-only FFI; the pin binding cannot compile them,
-			// so the pin run leaves only the stub.
-			exclude: pinBinding
-				? ["InvitationMigrator.swift", "SessionMigrator.swift"] : []
+			]
 		),
 		// The concrete/FFI-level suites: raw-FFI invitation flows and the total
 		// TwoMlsPqError → SessionError mapping (`@testable` for the internal error bridge +
@@ -179,7 +155,8 @@ let package = Package(
 				"TwoMLSPQ",
 				"TwoMLSPQBinding",
 				.product(name: "CommProtocol", package: "autonomous-comm-protocol"),
-			]
+			],
+			resources: [.copy("Resources")]
 		),
 		// The migrator's differential proof: a real Rust invitation migrated → restored
 		// twomlspq-swift → the SAME §A.1 envelope opened by both engines. Drives the raw
@@ -188,33 +165,15 @@ let package = Package(
 		.testTarget(
 			name: "TwoMLSPQMigrateTests",
 			dependencies: [
-				(pinBinding ? nil : "TwoMLSPQMigrate") as Target.Dependency?,
+				"TwoMLSPQMigrate",
 				"TwoMLSPQBinding",
 				.product(name: "TwoMLSPQSession", package: "twomlspq-swift"),
 				.product(name: "TwoMLSPQCrypto", package: "twomlspq-swift"),
 				.product(name: "MLSCrypto", package: "swift-mls"),
 				.product(name: "MLSCodec", package: "swift-mls"),
 				.product(name: "MLSProfileRFC9420", package: "swift-mls"),
-			].compactMap { $0 },
-			// Every suite but the differential harness imports TwoMLSPQMigrate (main-only
-			// FFI); the pin run excludes them along with the migrator dependency.
-			exclude: ["Differential/README.md"]
-				+ (pinBinding
-					? [
-						"BornDedicatedMigrationTests.swift",
-						"CorpusReaderTests.swift",
-						"DeployedStateMigrationTests.swift",
-						"EstablishmentFramingCrossEngineTests.swift",
-						"InvitationCorpusCapture.swift",
-						"InvitationMigrationTests.swift",
-						"LegacyRowFixtureTests.swift",
-						"MintCoverageTests.swift",
-						"NonDedicatedEarlyExportTests.swift",
-						"RotatedRekeyHealTests.swift",
-						"SessionMigrationTests.swift",
-						"SessionProfileCrossEngineTests.swift",
-					] : []),
-			resources: [.copy("Fixtures"), .copy("DifferentialResources")]
+			],
+			resources: [.copy("Fixtures")]
 		),
 	],
 	swiftLanguageModes: [.v6]
