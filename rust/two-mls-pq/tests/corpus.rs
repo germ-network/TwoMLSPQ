@@ -39,6 +39,7 @@ struct SessionRow {
     /// What the writing release reported as `sendGroupId`, where it recorded one.
     send_group_id: Option<Vec<u8>>,
     /// False for a row that is meant to fail `migration_export`.
+    #[cfg_attr(not(feature = "cryptokit"), allow(dead_code))]
     exports: bool,
 }
 
