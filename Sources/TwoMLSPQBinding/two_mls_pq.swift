@@ -874,8 +874,7 @@ public protocol TwoMlsPqSessionProtocol: AnyObject, Sendable {
      * `SessionArchive` from. See the module note for the totality rule and
      * what still refuses.
      *
-     * Emits plaintext secret material — the caller seals (the
-     * `ArchiveSink` contract). PQ secrets use the CryptoKit 96-byte
+     * Emits plaintext secret material — the caller seals. PQ secrets use the CryptoKit 96-byte
      * representation; under `awslc` the length guards fail as
      * `ArchiveInvalid`.
      */
@@ -980,8 +979,7 @@ open func sendGroupId() -> CombinerGroupId?  {
      * `SessionArchive` from. See the module note for the totality rule and
      * what still refuses.
      *
-     * Emits plaintext secret material — the caller seals (the
-     * `ArchiveSink` contract). PQ secrets use the CryptoKit 96-byte
+     * Emits plaintext secret material — the caller seals. PQ secrets use the CryptoKit 96-byte
      * representation; under `awslc` the length guards fail as
      * `ArchiveInvalid`.
      */
@@ -4520,7 +4518,7 @@ public func version() -> String  {
 })
 }
 /**
- * Decode an [`encode_combiner_key_package`] blob back into the key package pair.
+ * Decode a stored combiner key package blob back into the key package pair.
  */
 public func decodeCombinerKeyPackage(bytes: Data)throws  -> CombinerKeyPackage  {
     return try  FfiConverterTypeCombinerKeyPackage_lift(try rustCallWithError(FfiConverterTypeTwoMlsPqError_lift) {
@@ -4551,7 +4549,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_two_mls_pq_checksum_func_version() != 33499) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_func_decode_combiner_key_package() != 61532) {
+    if (uniffi_two_mls_pq_checksum_func_decode_combiner_key_package() != 3060) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_method_mlsciphersuite_value() != 46029) {
@@ -4563,7 +4561,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_two_mls_pq_checksum_method_twomlspqsession_send_group_id() != 43311) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_method_twomlspqsession_migration_export() != 39391) {
+    if (uniffi_two_mls_pq_checksum_method_twomlspqsession_migration_export() != 61403) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_constructor_twomlspqinvitation_restore() != 48057) {
