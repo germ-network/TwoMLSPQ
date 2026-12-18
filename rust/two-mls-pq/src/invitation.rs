@@ -6,10 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mls_rs::mls_rs_codec::{MlsDecode, MlsEncode};
-use zeroize::Zeroizing;
+use mls_rs::mls_rs_codec::MlsDecode;
 
-use crate::key_package_store::{CombinerClient, KeyPackageSecret, SyntheticKeyPackageStore};
 use crate::{Result, TwoMlsPqError};
 
 // The version byte covers the WHOLE archive layout, not just the invitation blob it sits in.
@@ -95,8 +93,7 @@ mod wire {
     /// The persisted form of a `TwoMlsPqInvitation`: the per-invitation mutation counter, the
     /// framed invitation blob (kept framed so the version/suite header stays where
     /// `CombinerInvitation::decode` expects it), the consumed-remote ids, the spawned-group
-    /// forward table, and the processed-welcome ledger. The live `sink` is not persisted — it
-    /// is plumbing supplied at each construction via `install_sink`.
+    /// forward table, and the processed-welcome ledger.
     #[derive(MlsSize, MlsEncode, MlsDecode)]
     pub(super) struct InvitationArchive {
         /// Per-invitation monotonic mutation counter (see `InvitationInner::state_seq`),
@@ -142,7 +139,7 @@ mod wire {
 }
 
 pub(crate) use wire::CombinerInvitation;
-use wire::{BootstrapCommitmentEntry, InvitationArchive, ProcessedEntry, SpawnedEntry};
+use wire::InvitationArchive;
 
 /// The decoded parts of an invitation archive: the invitation, the consumed-remote set, the
 /// spawned-group forward table, the processed-welcome ledger, and the per-invitation mutation
@@ -157,21 +154,10 @@ pub(crate) type DecodedArchive = (
 );
 
 impl CombinerInvitation {
-    /// Encode to an opaque blob: `[version][classical u16 BE][pq u16 BE]` header, then the
-    /// MLS-codec fields. The suite bytes come from the declared suite's wire encoding
-    /// (`TwoMlsSuite::to_wire` — the one authority `decode` validates against).
-    pub fn encode(&self) -> Result<Vec<u8>> {
-        let mut out = vec![INVITATION_VERSION];
-        out.extend_from_slice(&crate::suite::TwoMlsSuite::CURRENT.to_wire());
-        self.mls_encode(&mut out)
-            .map_err(|_| TwoMlsPqError::ArchiveInvalid)?;
-        Ok(out)
-    }
-
-    /// Decode a blob produced by [`encode`](Self::encode). Rejects a wrong version or a
+    /// Decode a stored invitation blob. Rejects a wrong version or a
     /// cipher-suite pair that is not this build's declared suite (an archive from another
     /// build/suite).
-    pub fn decode(bytes: &[u8]) -> Result<Self> {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
         use crate::suite::TwoMlsSuite;
         let mut rest = match bytes {
             [INVITATION_VERSION, s0, s1, s2, s3, rest @ ..]
@@ -183,50 +169,6 @@ impl CombinerInvitation {
         };
         Self::mls_decode(&mut rest).map_err(|_| TwoMlsPqError::ArchiveInvalid)
     }
-}
-
-/// The single encoder for a `TwoMlsPqInvitation`'s persisted form ([`InvitationArchive`]):
-/// the mutation counter, the framed invitation blob, the consumed-remote ids, the
-/// spawned-group forward table, then the processed-welcome ledger. `BTreeSet`/`BTreeMap`
-/// iteration gives a deterministic byte order. Used by both `generate_invitation`
-/// (`state_seq = 0`, empty sets) and `archive`/the push path; `decode_archive` is the sole
-/// reader, so the layout lives in exactly one place.
-pub(crate) fn encode_archive(
-    invitation: &CombinerInvitation,
-    consumed: &BTreeSet<Vec<u8>>,
-    spawned: &SpawnedGroups,
-    processed: &ProcessedWelcomes,
-    bootstrap_commitments: &BootstrapCommitments,
-    state_seq: u64,
-) -> Result<Vec<u8>> {
-    InvitationArchive {
-        state_seq,
-        invitation: invitation.encode()?,
-        consumed: consumed.iter().cloned().collect(),
-        spawned: spawned
-            .iter()
-            .map(|(token, classical)| SpawnedEntry {
-                token: token.clone(),
-                classical: classical.clone(),
-            })
-            .collect(),
-        processed: processed
-            .iter()
-            .map(|(digest, classical)| ProcessedEntry {
-                digest: digest.clone(),
-                classical: classical.clone(),
-            })
-            .collect(),
-        bootstrap_commitments: bootstrap_commitments
-            .iter()
-            .map(|(commitment, classical)| BootstrapCommitmentEntry {
-                commitment: commitment.clone(),
-                classical: classical.clone(),
-            })
-            .collect(),
-    }
-    .mls_encode_to_vec()
-    .map_err(|_| TwoMlsPqError::ArchiveInvalid)
 }
 
 pub(crate) fn decode_archive(bytes: &[u8]) -> Result<DecodedArchive> {
@@ -261,82 +203,6 @@ pub(crate) fn decode_archive(bytes: &[u8]) -> Result<DecodedArchive> {
         bootstrap_commitments,
         archive.state_seq,
     ))
-}
-
-/// Generate a combiner key package on `client` and capture its private material into a
-/// self-contained [`CombinerInvitation`]. `last_resort` fixes the key package's lifetime
-/// (retained across welcomes vs. consumed after the first accept). Afterwards the client
-/// retains no key-package private data — its capture stores are purged.
-pub(crate) fn generate_combiner_invitation(
-    client: &CombinerClient,
-    last_resort: bool,
-) -> Result<CombinerInvitation> {
-    let (classical_public, classical_kpd) = capture(client.classical_kp_store(), || {
-        client.generate_classical_key_package()
-    })?;
-
-    let ((pq_public, pq_kpd), pq_signing_key) = (
-        capture(client.pq_kp_store(), || client.generate_pq_key_package())?,
-        Zeroizing::new(client.pq_signing_key().to_vec()),
-    );
-
-    client.classical_kp_store().purge_all();
-    client.pq_kp_store().purge_all();
-
-    Ok(CombinerInvitation {
-        client_id: client.client_id().to_vec(),
-        classical_signing_key: Zeroizing::new(client.classical_signing_key().to_vec()),
-        pq_signing_key,
-        classical_public,
-        pq_public,
-        last_resort,
-        classical_kpd: Some(classical_kpd),
-        pq_kpd: Some(pq_kpd),
-    })
-}
-
-/// Rebuild a stateless combiner client from an invitation: restore the signing identity and
-/// preload each half's key-package store with the invitation's captured `KeyPackageData` so
-/// mls-rs can `get` it while joining the welcome. The store is only that serving interface —
-/// `accept` clears it once the join has consumed the key package, so nothing migrates into the
-/// session. Fails with `InvitationSpent` if the captured material has already been consumed (a
-/// spent single-use invitation).
-pub(crate) fn combiner_from_invitation(inv: &CombinerInvitation) -> Result<CombinerClient> {
-    let classical_kpd = inv
-        .classical_kpd
-        .clone()
-        .ok_or(TwoMlsPqError::InvitationSpent)?;
-    let pq_kpd = inv.pq_kpd.clone().ok_or(TwoMlsPqError::InvitationSpent)?;
-    apq::CombinerClient::from_key_packages(
-        apq::ArchivedIdentity {
-            client_id: inv.client_id.clone(),
-            classical_signing_key: inv.classical_signing_key.clone(),
-            classical_kp_store: SyntheticKeyPackageStore::for_invitation([classical_kpd]),
-            pq_signing_key: inv.pq_signing_key.clone(),
-            pq_kp_store: SyntheticKeyPackageStore::for_invitation([pq_kpd]),
-        },
-        crate::providers::crypto_config(),
-    )
-    .map_err(Into::into)
-}
-
-/// Run a key-package generation while capturing, returning the public bytes plus the single
-/// captured `KeyPackageData`.
-fn capture(
-    store: &SyntheticKeyPackageStore,
-    generate: impl FnOnce() -> std::result::Result<Vec<u8>, apq::CombinerError>,
-) -> Result<(Vec<u8>, KeyPackageSecret)> {
-    let (public, captured) = store.capture(generate);
-    Ok((public?, single_captured(captured)?))
-}
-
-/// Exactly-one extraction: generating a key package inserts a single `KeyPackageData`.
-fn single_captured(captured: Vec<KeyPackageSecret>) -> Result<KeyPackageSecret> {
-    let mut it = captured.into_iter();
-    match (it.next(), it.next()) {
-        (Some(secret), None) => Ok(secret),
-        _ => Err(TwoMlsPqError::Mls),
-    }
 }
 
 #[cfg(test)]
@@ -398,6 +264,16 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "cryptokit")]
+    fn encode(invitation: &CombinerInvitation) -> Result<Vec<u8>> {
+        let mut out = vec![INVITATION_VERSION];
+        out.extend_from_slice(&crate::suite::TwoMlsSuite::CURRENT.pair().to_wire());
+        invitation
+            .mls_encode(&mut out)
+            .map_err(|_| TwoMlsPqError::ArchiveInvalid)?;
+        Ok(out)
+    }
+
     /// One kpd present, one dropped cannot arise (a consume clears both in one critical
     /// section), but must fail loudly rather than mint from a torn state.
     #[cfg(feature = "cryptokit")]
@@ -415,7 +291,7 @@ mod tests {
         invitation.pq_kpd = None;
         let torn = assert_ok!(crate::key_packages::TwoMlsPqInvitation::restore(rewrap(
             wire,
-            assert_ok!(invitation.encode())
+            assert_ok!(encode(&invitation))
         )));
         assert_err!(torn.migration_export(), TwoMlsPqError::ArchiveInvalid);
     }

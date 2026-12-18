@@ -28,7 +28,7 @@
 //! the suite of every inbound §A.1 ciphertext is thereafter *defined* by which
 //! posted KP (→ which invitation) it was sealed to — the receiver holds a
 //! limited, known key set and never guesses. The §A.1 HPKE seal additionally
-//! *binds* the declared suite via untransmitted AAD (see [`framing_aad`]).
+//! *binds* the declared suite via untransmitted AAD.
 //!
 //! This is agility readiness, not negotiation: exactly one variant exists, and
 //! every decoder validates a carried suite `== CURRENT`. Widening the accepted
@@ -79,52 +79,13 @@ impl TwoMlsSuite {
         self.pair().classical
     }
 
-    /// The digest behind every hash this crate emits — the classical half's
-    /// hash family, dispatched infallibly per variant (no provider round-trip:
-    /// digests key replay ledgers and AAD, so they must not be able to fail).
-    pub(crate) fn digest(self, bytes: &[u8]) -> Vec<u8> {
-        match self {
-            Self::Curve25519ChaChaMlKem768 => {
-                use sha2::{Digest, Sha256};
-                Sha256::digest(bytes).to_vec()
-            }
-        }
-    }
-
-    /// The suite's wire identity — the `apq` pair codec (classical u16 BE ‖ pq
-    /// u16 BE), the SAME bytes the invitation/session archive headers carry.
-    /// One encoding for one suite; do not invent a second.
-    pub(crate) fn to_wire(self) -> [u8; 4] {
-        self.pair().to_wire()
-    }
-
-    /// Inverse of [`to_wire`], admitting only recognized variants: a pair that
+    /// Inverse of `to_wire`, admitting only recognized variants: a pair that
     /// is not a declared `TwoMlsSuite` is `None`, never a partially-supported
     /// suite. (Single-variant today, so this is exactly the `== CURRENT` guard
     /// the archive decoders apply.)
     pub(crate) fn from_wire(bytes: [u8; 4]) -> Option<Self> {
         (ApqCipherSuite::from_wire(bytes) == Self::CURRENT.pair()).then_some(Self::CURRENT)
     }
-}
-
-/// Version byte of the §A.1 envelope's AAD framing — bumping it is a deliberate
-/// compatibility cut (older builds fail the AEAD tag, `DecryptionFailed`).
-pub(crate) const ENVELOPE_FRAMING_VERSION: u8 = 1;
-
-/// The §A.1 envelope's HPKE AAD: `[ENVELOPE_FRAMING_VERSION][suite.to_wire()]`,
-/// **derived locally on both sides and never transmitted** (RFC 9180 `aad` is a
-/// seal/open input, not part of the ciphertext — only byte-equality matters).
-/// The seal side derives it from the build's declared suite; the open side from
-/// its own build/invitation. A peer whose declared pair (or framing version)
-/// differs fails the AEAD tag → `DecryptionFailed` — deliberately opaque, the
-/// same "indistinguishable by construction" contract as the header seal's
-/// `try_open`. This binds the CLASSICAL half too (which the HPKE operation
-/// alone never touches): downgrade binding at zero wire and zero plaintext
-/// bytes. The crisp `CipherSuiteMismatch` errors stay where the suite is
-/// *readable* — KP validation, `APQInfo` at join, invitation/archive decode.
-pub(crate) fn framing_aad(suite: TwoMlsSuite) -> [u8; 5] {
-    let w = suite.to_wire();
-    [ENVELOPE_FRAMING_VERSION, w[0], w[1], w[2], w[3]]
 }
 
 #[cfg(test)]
@@ -145,28 +106,11 @@ mod tests {
     }
 
     #[test]
-    fn digest_is_sha256() {
-        use sha2::{Digest, Sha256};
-        let bytes = b"twomls-suite-digest";
-        assert_eq!(
-            TwoMlsSuite::CURRENT.digest(bytes),
-            Sha256::digest(bytes).to_vec()
-        );
-    }
-
-    #[test]
     fn wire_round_trips_and_rejects_foreign_pairs() {
-        let w = TwoMlsSuite::CURRENT.to_wire();
+        let w = TwoMlsSuite::CURRENT.pair().to_wire();
         assert_eq!(TwoMlsSuite::from_wire(w), Some(TwoMlsSuite::CURRENT));
         // A recognized-but-different pair (classical/classical) is not a variant.
         assert_eq!(TwoMlsSuite::from_wire([0x00, 0x01, 0x00, 0x03]), None);
         assert_eq!(TwoMlsSuite::from_wire([0xFF, 0xFF, 0xFF, 0xFF]), None);
-    }
-
-    #[test]
-    fn framing_aad_is_version_then_pair() {
-        let aad = framing_aad(TwoMlsSuite::CURRENT);
-        assert_eq!(aad[0], ENVELOPE_FRAMING_VERSION);
-        assert_eq!(&aad[1..], &TwoMlsSuite::CURRENT.to_wire());
     }
 }

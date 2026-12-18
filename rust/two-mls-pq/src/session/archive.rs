@@ -1,10 +1,24 @@
 //! Session archive (de)serialization: the versioned single-blob layout, the
 //! `archive_wire` TLS structs, the state<->wire conversions, and the
-//! `archive` / `from_archive` endpoints. The layout version is a whole-blob
+//! `restore` endpoint. The layout version is a whole-blob
 //! compatibility gate, and since v4 it admits exactly two older layouts -- see
 //! the note on `SESSION_ARCHIVE_VERSION`.
 
 use super::*;
+
+// First bytes of the wire frames that archived state is checked against.
+pub(crate) const ESTABLISHMENT_HANDOFF_TAG: u8 = 0x0B;
+pub(crate) const PQ_CT_TAG: u8 = 0x19;
+pub(crate) const PQ_REKEY_UPD_TAG: u8 = 0x1B;
+
+const RENDEZVOUS_LEN: usize = 32;
+
+/// Key size of the declared suite's header AEAD, so a restored table's keys are checked
+/// against whatever cipher seals the frame.
+fn header_key_len() -> Result<usize> {
+    use mls_rs::CipherSuiteProvider;
+    Ok(providers::header_aead_suite()?.aead_key_size())
+}
 
 // The session archive layout version. The byte covers the WHOLE layout, and it is the ONLY
 // thing that decides which layouts a build will read: `decode_wire` accepts the current
@@ -101,7 +115,7 @@ pub(crate) mod archive_wire {
     }
 
     /// One exported mls-rs group snapshot (plaintext secret material — the enclosing
-    /// archive carries the sealing obligation, see [`super::TwoMlsPqSession::archive`]).
+    /// archive carries the sealing obligation).
     /// A one-field struct so `Option<GroupBlob>` composes with the `byte_vec` framing
     /// (the `with` module has no Option-awareness).
     #[derive(MlsSize, MlsEncode, MlsDecode)]
@@ -119,7 +133,7 @@ pub(crate) mod archive_wire {
 
     /// One session-owned cross-party PSK ledger entry: the send-group classical epoch it
     /// was exported at, and the application PSK's parts (`component_id`, `psk_id`, value).
-    /// The store key is recomputed on restore via `ExportedPsk::from_parts`.
+    /// Rebuilt on restore via `ExportedPsk::from_parts`.
     /// `PreSharedKey`'s codec keeps the payload `Zeroizing` through decode.
     #[derive(MlsSize, MlsEncode, MlsDecode)]
     pub(in crate::session) struct PskEntry {
@@ -147,8 +161,8 @@ pub(crate) mod archive_wire {
         pub(in crate::session) key: Vec<u8>,
     }
 
-    /// `PrincipalState` on the wire: `Sync { client_id: active }` when `pending_new` is
-    /// `None`, else `Pending { old: active, new: pending_new }`.
+    /// A principal's rotation state on the wire: `Sync { client_id: active }` when
+    /// `pending_new` is `None`, else `Pending { old: active, new: pending_new }`.
     #[derive(MlsSize, MlsEncode, MlsDecode)]
     pub(in crate::session) struct WirePrincipalState {
         #[mls_codec(with = "mls_rs_codec::byte_vec")]
@@ -352,8 +366,7 @@ pub(crate) mod archive_wire {
     /// variants share one optional-payload struct — the flat-struct style the rest of
     /// this module uses in place of codec enums. The A.3/A.5 markers carry no secrets
     /// (their round state lives in the group snapshots); the A.4 variants carry the
-    /// round's KEM material (see [`super::TwoMlsPqSession::archive`] for why persisting
-    /// it is sound). The `Responding` round's `wire_ct` rides the [`ArchiveTail`] rather
+    /// round's KEM material. The `Responding` round's `wire_ct` rides the [`ArchiveTail`] rather
     /// than a fourth field here, so this struct's bytes stay v2-identical.
     ///
     /// - `0` `Initiating`     — `ephemeral` set; `secret` absent.
@@ -363,7 +376,7 @@ pub(crate) mod archive_wire {
     /// - `4` `BootstrapInitiated` — no payload (the welcome is self-sufficient).
     /// - `5` `BootstrapResponded` — no payload.
     ///
-    /// `from_archive` rejects any other `kind`, or a payload that does not match `kind`,
+    /// `restore` rejects any other `kind`, or a payload that does not match `kind`,
     /// as `ArchiveInvalid`.
     #[derive(MlsSize, MlsEncode, MlsDecode)]
     pub(in crate::session) struct WirePqInflight {
@@ -512,48 +525,6 @@ pub(crate) mod archive_wire {
     }
 }
 
-/// `PrincipalState` → its wire form.
-fn wire_principal_state(state: &PrincipalState) -> archive_wire::WirePrincipalState {
-    match state {
-        PrincipalState::Sync { client_id } => archive_wire::WirePrincipalState {
-            active: client_id.bytes.clone(),
-            pending_new: None,
-        },
-        PrincipalState::Pending { old, new } => archive_wire::WirePrincipalState {
-            active: old.bytes.clone(),
-            pending_new: Some(new.bytes.clone()),
-        },
-    }
-}
-
-/// Wire form → `PrincipalState`.
-fn principal_state_from_wire(wire: archive_wire::WirePrincipalState) -> PrincipalState {
-    match wire.pending_new {
-        None => PrincipalState::Sync {
-            client_id: ClientId { bytes: wire.active },
-        },
-        Some(new) => PrincipalState::Pending {
-            old: ClientId { bytes: wire.active },
-            new: ClientId { bytes: new },
-        },
-    }
-}
-
-/// A client's signing identity → its wire form (ClientId + each half's signing key).
-/// The signing keys are session-owned state; the archive rebuilds the client from them.
-fn signing_identity_blob(identity: &TwoMlsPqPrincipal) -> archive_wire::SigningIdentityBlob {
-    let client = identity.combiner();
-    archive_wire::SigningIdentityBlob {
-        client_id: client.client_id().to_vec(),
-        classical_signing_key: Zeroizing::new(client.classical_signing_key().to_vec()),
-        pq_signing_key: Zeroizing::new(client.pq_signing_key().to_vec()),
-        // Carry the client's retained key packages so a restored initiator can still join
-        // its return welcome (its return-group key package rides here).
-        classical_kps: client.classical_kp_store().all_entries(),
-        pq_kps: client.pq_kp_store().all_entries(),
-    }
-}
-
 /// A signing-identity blob → a rebuilt session-owned `TwoMlsPqPrincipal` with its key-package
 /// stores preloaded from the blob (empty for a bare identity, e.g. a staged successor).
 fn principal_from_wire(blob: archive_wire::SigningIdentityBlob) -> Result<Arc<TwoMlsPqPrincipal>> {
@@ -564,93 +535,6 @@ fn principal_from_wire(blob: archive_wire::SigningIdentityBlob) -> Result<Arc<Tw
         blob.pq_signing_key,
         blob.pq_kps,
     )
-}
-
-/// Rebuild a retained frame. The `Stable` seal cache is live-only, so a restore starts
-/// with none — a chunking pass restarts with a fresh base, which a host must already
-/// tolerate.
-fn retained_from_wire(frame: Option<Vec<u8>>) -> Option<RetainedFrame> {
-    frame.map(RetainedFrame::unsealed)
-}
-
-/// `PqInflight` → its wire form. The A.4 variants carry the round's KEM material; the
-/// A.3/A.5 markers carry only a discriminant. A `Responding` round's `wire_ct` does NOT
-/// belong to this struct (it rides the [`archive_wire::ArchiveTail`], keeping these bytes
-/// v2-identical) — `tail_from` extracts it.
-fn wire_pq_inflight(inflight: &PqInflight) -> archive_wire::WirePqInflight {
-    use archive_wire::{PqEphemeralBlob, SecretBlob, WirePqInflight};
-    match inflight {
-        PqInflight::Initiating(eph) => WirePqInflight {
-            kind: 0,
-            ephemeral: Some(PqEphemeralBlob {
-                dk: eph.decapsulation_key(),
-                ek: eph.encapsulation_key(),
-            }),
-            secret: None,
-        },
-        PqInflight::Responding { secret, .. } => WirePqInflight {
-            kind: 1,
-            ephemeral: None,
-            secret: Some(SecretBlob {
-                bytes: secret.clone(),
-            }),
-        },
-        PqInflight::RekeyInitiated => WirePqInflight {
-            kind: 2,
-            ephemeral: None,
-            secret: None,
-        },
-        PqInflight::RekeyResponded => WirePqInflight {
-            kind: 3,
-            ephemeral: None,
-            secret: None,
-        },
-        PqInflight::BootstrapInitiated => WirePqInflight {
-            kind: 4,
-            ephemeral: None,
-            secret: None,
-        },
-        PqInflight::BootstrapResponded => WirePqInflight {
-            kind: 5,
-            ephemeral: None,
-            secret: None,
-        },
-    }
-}
-
-/// The v3 tail for `inner`: a `Responding` round's retained `wire_ct`, the wedge latch, and
-/// the two attachment-CEK component ledgers.
-///
-/// A whole-state view rather than an inflight one, because the wedge is not round state and
-/// must ride BOTH blob kinds: it is set inside a `Checkpoint` closure, but a later ordinary
-/// `Core` push can win the `state_seq` race in `reconcile_persisted`, and a winner without
-/// the verdict would restore a session that reports healthy and deadlocks. The attachment
-/// ledgers ride both kinds for the same reason — they are written from the ordinary
-/// message path (`Core`), so a `Checkpoint` winner that omitted them would drop consumed,
-/// unrecoverable exporter output.
-fn tail_from(inner: &SessionInner) -> archive_wire::ArchiveTail {
-    use archive_wire::{ArchiveTail, AttachmentEntry, CtBlob};
-    let responder_wire_ct = match inner.pq_inflight.as_ref() {
-        Some(PqInflight::Responding {
-            wire_ct: Some(ct), ..
-        }) => Some(CtBlob { bytes: ct.clone() }),
-        _ => None,
-    };
-    let entries = |ledger: &VecDeque<(u64, Zeroizing<Vec<u8>>)>| {
-        ledger
-            .iter()
-            .map(|(epoch, component)| AttachmentEntry {
-                epoch: *epoch,
-                component: component.to_vec(),
-            })
-            .collect()
-    };
-    ArchiveTail {
-        responder_wire_ct,
-        pq_wedged: inner.pq_wedged.map(|w| w as u8),
-        send_attachment_ledger: entries(&inner.send_attachment_ledger),
-        recv_attachment_ledger: entries(&inner.recv_attachment_ledger),
-    }
 }
 
 /// Wire form → `PqInflight`, rejecting an unknown `kind` or a payload that does not match
@@ -711,8 +595,7 @@ fn pq_inflight_from_wire(
 
 #[uniffi::export]
 impl TwoMlsPqSession {
-    /// Restore from the two pushed blobs (`ArchiveSink`): the last `core` and the last full
-    /// `checkpoint`. Reconciles in one place — the PQ ratchet trees always come from the
+    /// Restore from the two persisted blobs: the last `core` and the last full `checkpoint`. Reconciles in one place — the PQ ratchet trees always come from the
     /// `checkpoint`; identity/classical/meta from whichever of the two has the higher
     /// `state_seq` (a `core` written after a checkpoint is always consistent with it, since
     /// the PQ trees never change between checkpoints). A `core` whose PQ-epoch manifest does
@@ -727,9 +610,7 @@ impl TwoMlsPqSession {
     }
 }
 
-/// Validate a decoded wire and rebuild the live session; shared by `from_archive` and
-/// `restore`. The restored session starts with no sink — attach one with
-/// `install_sink` (which pushes a fresh baseline checkpoint).
+/// Validate a decoded wire and rebuild the live session.
 ///
 /// `tail` is the blob's append-only section (see the `SESSION_ARCHIVE_VERSION` note),
 /// already normalized to the current shape — empty for a restored v2 archive, lifted via
@@ -817,9 +698,6 @@ fn session_from_wire(
         }
     };
 
-    let my_state = principal_state_from_wire(wire.my_state);
-    let their_state = principal_state_from_wire(wire.their_state);
-
     // Rebuild the session's current client byte-exact from its archived signing
     // identity, and re-mint any staged-but-uncommitted rotation successor. All group
     // storage and PSK plumbing below re-homes onto this client.
@@ -898,7 +776,7 @@ fn session_from_wire(
             .pending_side_band
             .as_deref()
             .and_then(|f| f.split_first())
-            .filter(|(&tag, _)| tag == crate::session::frames::PQ_CT_TAG)
+            .filter(|(&tag, _)| tag == PQ_CT_TAG)
             .and_then(|(_, mls)| MlsMessage::from_bytes(mls).ok())
             .and_then(|msg| {
                 msg.group_id()
@@ -910,29 +788,12 @@ fn session_from_wire(
         }
     }
 
-    // The imports above re-homed every group's captured storage and PSK handles onto
-    // `client`, so the plumbing collapses to `client`'s handles exactly as
-    // `build_session` derives them — the multi-store history a rotation accumulated
-    // existed only to serve groups born on pre-rotation clients, and those bindings
-    // are dissolved by the import.
-    let send_group_storage = client.combiner().classical_group_storage().clone();
-    let suite = client.combiner().cipher_suite();
-    let psk_stores = vec![
-        client.combiner().classical().secret_store(),
-        client.combiner().pq().secret_store(),
-    ];
-    let psk_stores_from = Arc::clone(&client);
     Ok(Arc::new(TwoMlsPqSession {
         inner: Mutex::new(SessionInner {
             client,
-            suite,
             send_group: Some(send_group),
             recv_group,
-            pending_outbound: wire.pending_outbound,
             pending_proposal_hash: wire.pending_proposal_hash,
-            // Not serialized; the staple was persisted no later than the archived seq, so
-            // using it is a safe (never-under) `depends_on_seq` for post-restore frames.
-            current_staple_seq: wire.state_seq,
             current_staple: wire.current_staple,
             pending_proposal_message: wire
                 .pending_proposal_message
@@ -945,13 +806,10 @@ fn session_from_wire(
                 .queued_proposal
                 .map(|q| (q.digest, q.proposing, q.proposal)),
             staged_candidates,
-            deferred_candidate: wire.deferred_candidate,
             auth_core: auth_core_restored,
             pq_inflight,
             // `wire.session_id` is vestigial (see the wire field) — read and dropped.
             state_seq: wire.state_seq,
-            my_state,
-            their_state,
             pq_turn_mine: wire.pq_turn_mine,
             // Deliberately not archived and always restored clear: the wedge it marks is an
             // in-memory apply failure, and restoring predates the failed take — so a restore
@@ -965,7 +823,7 @@ fn session_from_wire(
             pq_wedged,
             // The seal cache is live-only, so a restore restarts any chunking pass with a
             // fresh base — the frames themselves ride the archive, so re-sending resumes.
-            pending_side_band: retained_from_wire(wire.pending_side_band),
+            pending_side_band: wire.pending_side_band,
             owed_bind: wire.owed_bind.map(|o| super::OwedBind {
                 pq_commit: o.pq_commit,
                 t_epoch: o.t_epoch,
@@ -975,10 +833,11 @@ fn session_from_wire(
                 .send_psk_ledger
                 .into_iter()
                 .map(|entry| {
-                    apq::ExportedPsk::from_parts(entry.component_id, entry.psk_id, entry.psk)
-                        .map(|exported| (entry.epoch, exported))
+                    let exported =
+                        apq::ExportedPsk::from_parts(entry.component_id, entry.psk_id, entry.psk);
+                    (entry.epoch, exported)
                 })
-                .collect::<std::result::Result<_, _>>()?,
+                .collect(),
             send_attachment_ledger: tail
                 .send_attachment_ledger
                 .iter()
@@ -989,7 +848,6 @@ fn session_from_wire(
                 .iter()
                 .map(|entry| (entry.epoch, Zeroizing::new(entry.component.clone())))
                 .collect(),
-            retired_send_psks: wire.retired_send_psks,
             last_cross_injected: wire.last_cross_injected,
             peer_applied_send_epoch: wire.peer_applied_send_epoch,
             last_cross_injected_pq: wire.last_cross_injected_pq,
@@ -1009,14 +867,10 @@ fn session_from_wire(
                 .into_iter()
                 .map(|entry| (entry.epoch, entry.key))
                 .collect(),
-            send_group_storage,
-            psk_stores,
-            psk_stores_from,
             spawn_token: wire.spawn_token,
             initial_their_kp: wire.initial_their_kp.map(combiner_kp_from_wire),
             initial_app_payload: wire.initial_app_payload,
             initial_return_kp: wire.initial_return_kp,
-            bootstrap_kp: wire.bootstrap_kp,
             bootstrap_kp_secret: wire.bootstrap_kp_secret.map(|s| s.0),
             expected_bootstrap_kp_commitment,
             // Contract 26: a restored pre-install born-dedicated session keeps
@@ -1024,245 +878,8 @@ fn session_from_wire(
             // so a restore cannot reopen them).
             requires_establishment_envelope: wire.requires_establishment_envelope,
             establishment_envelope: wire.establishment_envelope,
-            // Attached post-restore via `install_sink`.
-            sink: None,
-            // Feature B: re-supplied post-restore via `set_pad_target` (mirrors `sink`); the
-            // last-message length resets to 0 (the first side-band seal before any `encrypt` is
-            // then unpadded).
-            pad_target: None,
-            last_message_frame_len: 0,
         }),
     }))
-}
-
-// Legacy whole-blob archive/restore — NOT on the FFI surface (push persistence via
-// `ArchiveSink` + `restore` replaced it; the pull `archive()` was the root of H1). Kept
-// `pub` for in-crate tests and the archive-decode fuzz target only.
-impl TwoMlsPqSession {
-    /// Restore from a single serialised archive (the legacy whole-blob path). Self-contained:
-    /// the archive rebuilds the session's exact client internally.
-    pub fn from_archive(archive: Archive) -> Result<Arc<Self>> {
-        let (wire, tail) = decode_wire(&archive)?;
-        session_from_wire(wire, tail)
-    }
-
-    /// Serialise the session as one blob. NOT exported — this is the pull model push
-    /// persistence replaced. Archive is **total** — a session is ALWAYS archivable.
-    ///
-    /// The bytes are **plaintext secret material** (the current signing identity, group
-    /// snapshots including signing keys and epoch secrets, the PSK ledger, and any
-    /// mid-round KEM material) — seal them before persisting (`apq::archive::seal` is the
-    /// provided tool; the key belongs in the platform keystore). An archive is a **move,
-    /// not a copy**: any further use of the live session (or of a second restore) rewinds
-    /// the sender ratchet, which re-derives AEAD keys/nonces for new plaintexts. The
-    /// caller owns single-use/latest-only discipline, as with invitation archives.
-    ///
-    /// A mid-A.4 PQ round is serialized whole (`Initiating` holds the decapsulation key,
-    /// `Responding` the held shared secret). This does not weaken the ratchet in a way
-    /// the archive doesn't already: the blob carries the PSK ledger, epoch secrets, and
-    /// leaf signing keys, and the seal-before-persisting contract covers the round
-    /// material alongside them; the marginal exposure is at most one round of PCS against
-    /// an archive thief who already holds the epoch secrets. The alternative is unsound:
-    /// a responder that discarded its held secret could never process the initiator's
-    /// incoming bind (0x09) — a permanent side-band desync — so serialization is the only
-    /// correct choice.
-    pub fn archive(&self) -> Result<Archive> {
-        let mut inner = self.lock();
-        Ok(Archive {
-            bytes: encode_checkpoint(&mut inner)?,
-        })
-    }
-}
-
-/// Build the archive wire struct from the live session. `include_pq = false` omits the two
-/// ML-KEM ratchet trees (the `core` blob) — exporting only each half's cheap classical
-/// snapshot — while recording their epochs in the manifest so a restore can splice them from a
-/// `checkpoint`; `true` carries them inline (`checkpoint`).
-fn build_archive_wire(
-    inner: &mut SessionInner,
-    include_pq: bool,
-) -> Result<archive_wire::SessionArchive> {
-    let pq_inflight = inner.pq_inflight.as_ref().map(wire_pq_inflight);
-    let client = signing_identity_blob(&inner.client);
-    let staged_candidates = inner
-        .staged_candidates
-        .iter()
-        .map(|c| signing_identity_blob(c))
-        .collect::<Vec<_>>();
-    let (auth_mine, auth_theirs) = inner.with_auth(|core| {
-        let seq = |s: &apq::authentication::PartySequence| {
-            let (history, authorized_next, pinned) = s.to_parts();
-            let blobs = |ids: Vec<Vec<u8>>| {
-                ids.into_iter()
-                    .map(|bytes| archive_wire::IdBlob { bytes })
-                    .collect()
-            };
-            archive_wire::WirePartySequence {
-                history: blobs(history),
-                authorized_next: blobs(authorized_next),
-                pinned: blobs(pinned),
-            }
-        };
-        (seq(&core.mine), seq(&core.theirs))
-    });
-
-    // Prune the listen map against the same retention window whose epochs the
-    // exported snapshots carry, so the archive is internally consistent.
-    inner.record_listen_rendezvous()?;
-
-    let group_entry = |state: apq::CombinerGroupState| archive_wire::GroupEntry {
-        classical: archive_wire::GroupBlob {
-            bytes: state.classical,
-        },
-        pq: state.pq.map(|bytes| archive_wire::GroupBlob { bytes }),
-    };
-    // For a `core` blob export only each half's classical snapshot (the ML-KEM tree is
-    // omitted and spliced from the checkpoint at restore); for a `checkpoint` export both.
-    let export = |g: &mut CombinerGroup| -> Result<apq::CombinerGroupState> {
-        if include_pq {
-            Ok(g.export_state()?)
-        } else {
-            Ok(apq::CombinerGroupState {
-                classical: g.export_classical()?,
-                pq: None,
-            })
-        }
-    };
-    let send_group = group_entry(export(
-        inner
-            .send_group
-            .as_mut()
-            .ok_or(TwoMlsPqError::SessionNotReady)?,
-    )?);
-    let recv_group = match inner.recv_group.as_mut() {
-        Some(recv) => Some(group_entry(export(recv)?)),
-        None => None,
-    };
-
-    // The PQ-epoch manifest: the current epoch of each PQ half (None when absent). Export
-    // does not advance an epoch, so reading them after export is equivalent to before. The
-    // same `pq_epochs` accessor gates `process_incoming`'s Core/Checkpoint choice, so the
-    // manifest and that decision can never diverge on what counts as a PQ change.
-    let (send_pq_epoch, recv_pq_epoch) = inner.pq_epochs();
-
-    let archive =
-        archive_wire::SessionArchive {
-            state_seq: inner.state_seq,
-            send_pq_epoch,
-            recv_pq_epoch,
-            // Vestigial (see the wire field): written empty from v3 on.
-            session_id: Vec::new(),
-            client,
-            my_state: wire_principal_state(&inner.my_state),
-            their_state: wire_principal_state(&inner.their_state),
-            pq_turn_mine: inner.pq_turn_mine,
-            spawn_token: inner.spawn_token.clone(),
-            send_group,
-            recv_group,
-            send_psk_ledger: inner
-                .send_psk_ledger
-                .iter()
-                .map(|(epoch, exported)| archive_wire::PskEntry {
-                    epoch: *epoch,
-                    component_id: exported.component_id(),
-                    psk_id: exported.psk_id().to_vec(),
-                    psk: exported.psk().clone(),
-                })
-                .collect(),
-            retired_send_psks: inner.retired_send_psks.clone(),
-            last_cross_injected: inner.last_cross_injected,
-            peer_applied_send_epoch: inner.peer_applied_send_epoch,
-            last_cross_injected_pq: inner.last_cross_injected_pq,
-            last_send_pq_exported: inner.last_send_pq_exported,
-            listen_rendezvous: inner
-                .listen_rendezvous
-                .iter()
-                .map(|(&epoch, addr)| archive_wire::ListenEntry {
-                    epoch,
-                    addr: addr.clone(),
-                })
-                .collect(),
-            recv_header_keys: inner
-                .recv_header_keys
-                .iter()
-                .map(|(&epoch, key)| archive_wire::HeaderKeyEntry {
-                    epoch,
-                    key: key.clone(),
-                })
-                .collect(),
-            recv_header_keys_pq: inner
-                .recv_header_keys_pq
-                .iter()
-                .map(|(&epoch, key)| archive_wire::HeaderKeyEntry {
-                    epoch,
-                    key: key.clone(),
-                })
-                .collect(),
-            pending_outbound: inner.pending_outbound.clone(),
-            pending_proposal_hash: inner.pending_proposal_hash.clone(),
-            current_staple: inner.current_staple.clone(),
-            pending_proposal_message: inner.pending_proposal_message.as_ref().map(
-                |(proposing, message)| archive_wire::WireStagedProposal {
-                    proposing: proposing.clone(),
-                    message: message.clone(),
-                },
-            ),
-            joined_welcome_digest: inner.joined_welcome_digest.clone(),
-            offered_proposal: inner.offered_proposal.as_ref().map(
-                |(digest, proposal, proposing)| archive_wire::OfferedProposal {
-                    digest: digest.clone(),
-                    proposal: proposal.clone(),
-                    proposing: proposing.clone(),
-                },
-            ),
-            queued_proposal: inner
-                .queued_proposal
-                .as_ref()
-                .map(
-                    |(digest, proposing, proposal)| archive_wire::WireQueuedProposal {
-                        digest: digest.clone(),
-                        proposing: proposing.clone(),
-                        proposal: proposal.clone(),
-                    },
-                ),
-            staged_candidates,
-            deferred_candidate: inner.deferred_candidate.clone(),
-            auth_mine,
-            auth_theirs,
-            pending_side_band: inner.pending_side_band.as_ref().map(|r| r.frame.clone()),
-            owed_bind: inner
-                .owed_bind
-                .as_ref()
-                .map(|o| archive_wire::WireOwedBind {
-                    pq_commit: o.pq_commit.clone(),
-                    t_epoch: o.t_epoch,
-                    pq_epoch: o.pq_epoch,
-                }),
-            pq_inflight,
-            initial_their_kp: inner.initial_their_kp.as_ref().map(wire_combiner_kp),
-            initial_app_payload: inner.initial_app_payload.clone(),
-            initial_return_kp: inner.initial_return_kp.clone(),
-            bootstrap_kp: inner.bootstrap_kp.clone(),
-            bootstrap_kp_secret: inner
-                .bootstrap_kp_secret
-                .as_ref()
-                .map(|s| archive_wire::ArcKpSecret(Arc::clone(s))),
-            expected_bootstrap_kp_commitment: inner
-                .expected_bootstrap_kp_commitment
-                .as_ref()
-                .map(|c| c.as_bytes().to_vec()),
-            requires_establishment_envelope: inner.requires_establishment_envelope,
-            establishment_envelope: inner.establishment_envelope.clone(),
-        };
-    Ok(archive)
-}
-
-/// A retained combiner key package → its wire form.
-fn wire_combiner_kp(kp: &CombinerKeyPackage) -> archive_wire::WireCombinerKp {
-    archive_wire::WireCombinerKp {
-        classical: kp.classical.clone(),
-        pq: kp.pq.clone(),
-    }
 }
 
 /// Wire form → the retained combiner key package.
@@ -1271,51 +888,6 @@ fn combiner_kp_from_wire(wire: archive_wire::WireCombinerKp) -> CombinerKeyPacka
         classical: wire.classical,
         pq: wire.pq,
     }
-}
-
-/// Encode an archive wire struct to bytes: header `[version][suite pair]` + MLS body +
-/// [`archive_wire::ArchiveTail`]. Always writes the current version. Exact-size `Zeroizing`
-/// prealloc so a growing Vec can't strand unwiped secret copies (the returned Vec is itself
-/// unwiped — the `ArchiveSink` sealing obligation covers it).
-fn encode_archive(
-    suite: &apq::ApqCipherSuite,
-    wire: &archive_wire::SessionArchive,
-    tail: &archive_wire::ArchiveTail,
-) -> Result<Vec<u8>> {
-    use mls_rs::mls_rs_codec::{MlsEncode, MlsSize};
-    let mut out = Zeroizing::new(Vec::with_capacity(
-        5 + wire.mls_encoded_len() + tail.mls_encoded_len(),
-    ));
-    out.push(SESSION_ARCHIVE_VERSION);
-    // Header suite bytes: the declared suite's wire id (`TwoMlsSuite::to_wire`, the one
-    // encoding authority `decode_wire` validates against). The session's stored pair is
-    // definitionally the declared suite's pair (every session is constructed via
-    // `crypto_config`); the debug_assert names that invariant rather than letting the
-    // two silently diverge under a future multi-suite edit.
-    debug_assert_eq!(
-        suite.to_wire(),
-        crate::suite::TwoMlsSuite::CURRENT.to_wire()
-    );
-    out.extend_from_slice(&crate::suite::TwoMlsSuite::CURRENT.to_wire());
-    wire.mls_encode(&mut out)
-        .map_err(|_| TwoMlsPqError::ArchiveInvalid)?;
-    tail.mls_encode(&mut out)
-        .map_err(|_| TwoMlsPqError::ArchiveInvalid)?;
-    Ok(out.to_vec())
-}
-
-/// Encode the full session (checkpoint): identity + classical + meta + the ML-KEM trees.
-pub(super) fn encode_checkpoint(inner: &mut SessionInner) -> Result<Vec<u8>> {
-    let tail = tail_from(inner);
-    let wire = build_archive_wire(inner, true)?;
-    encode_archive(&inner.suite, &wire, &tail)
-}
-
-/// Encode the `core` blob: everything except the two ML-KEM ratchet trees.
-pub(super) fn encode_core(inner: &mut SessionInner) -> Result<Vec<u8>> {
-    let tail = tail_from(inner);
-    let wire = build_archive_wire(inner, false)?;
-    encode_archive(&inner.suite, &wire, &tail)
 }
 
 /// Decode + header-validate a single archive blob into its wire struct and current-shape tail.
@@ -1375,8 +947,7 @@ fn reconcile_persisted(
         None => return Ok((ck, ck_tail)),
     };
     // The checkpoint is at least as new: it already carries everything through its seq. The `>=`
-    // (not `>`) is load-bearing: `install_sink` re-pushes a baseline checkpoint at the restored
-    // seq WITHOUT bumping, so a checkpoint and a pre-restore core can share a seq — the tie must
+    // (not `>`) is load-bearing: a checkpoint and a core can share a seq — the tie must
     // break toward the checkpoint, which re-encodes the full reconciled state.
     if ck.state_seq >= core.state_seq {
         return Ok((ck, ck_tail));

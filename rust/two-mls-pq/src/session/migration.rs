@@ -131,8 +131,8 @@
 //! is likewise `Mls`: environmental and retryable, never `ArchiveInvalid`.
 //!
 //! Emits plaintext secret material (group snapshots, signing keys, HPKE
-//! secrets, any mid-round KEM material) — the caller seals; this inherits the
-//! `ArchiveSink` contract, exactly as the invitation export does. No `Debug`
+//! secrets, any mid-round KEM material) — the caller seals, exactly as for the
+//! invitation export. No `Debug`
 //! on any record: a derived impl would print plaintext key material.
 
 use std::sync::Arc;
@@ -144,7 +144,7 @@ use zeroize::Zeroizing;
 use crate::key_package_store::{KeyPackageSecret, SyntheticKeyPackageStore};
 use crate::{Result, TwoMlsPqError};
 
-use super::frames::PQ_REKEY_UPD_TAG;
+use super::archive::PQ_REKEY_UPD_TAG;
 use super::pq_ops::{PqInflight, PqWedge};
 use super::{SessionInner, TwoMlsPqPrincipal, TwoMlsPqSession};
 
@@ -622,7 +622,7 @@ fn export_pq_inflight(inner: &SessionInner) -> Result<Option<SessionMigrationPqI
                 .pending_side_band
                 .as_ref()
                 .ok_or(TwoMlsPqError::ArchiveInvalid)?;
-            let upd = match frame.frame.split_first() {
+            let upd = match frame.split_first() {
                 Some((&tag, upd)) if tag == PQ_REKEY_UPD_TAG => upd,
                 _ => return Err(TwoMlsPqError::ArchiveInvalid),
             };
@@ -1210,8 +1210,7 @@ impl TwoMlsPqSession {
     /// `SessionArchive` from. See the module note for the totality rule and
     /// what still refuses.
     ///
-    /// Emits plaintext secret material — the caller seals (the
-    /// `ArchiveSink` contract). PQ secrets use the CryptoKit 96-byte
+    /// Emits plaintext secret material — the caller seals. PQ secrets use the CryptoKit 96-byte
     /// representation; under `awslc` the length guards fail as
     /// `ArchiveInvalid`.
     pub fn migration_export(&self) -> Result<SessionMigrationExport> {
@@ -1855,7 +1854,7 @@ impl TwoMlsPqSession {
                 pq_epoch: o.pq_epoch,
             }),
             pq_inflight,
-            pending_side_band: inner.pending_side_band.as_ref().map(|r| r.frame.clone()),
+            pending_side_band: inner.pending_side_band.clone(),
             peer_applied_send_epoch: inner.peer_applied_send_epoch,
             last_cross_injected: inner.last_cross_injected,
             last_cross_injected_pq: inner.last_cross_injected_pq,

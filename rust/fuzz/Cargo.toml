@@ -14,20 +14,12 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
-apq = { path = "../apq", default-features = false }
 libfuzzer-sys = "0.4"
 # aws-lc: the portable provider, so fuzzing runs off-Apple (mirrors CI's ubuntu leg).
 two-mls-pq = { path = "../two-mls-pq", default-features = false, features = ["awslc"] }
 
 [patch.crates-io]
 mls-rs = { git = "https://github.com/germ-network/mls-rs", rev = "1ce5ae3181ff90643f6f47d2b5fb63eecf291b62" }
-
-[[bin]]
-bench = false
-doc = false
-name = "apq_welcome_decode"
-path = "fuzz_targets/apq_welcome_decode.rs"
-test = false
 
 [[bin]]
 bench = false

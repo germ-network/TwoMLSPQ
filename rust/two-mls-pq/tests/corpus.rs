@@ -224,16 +224,27 @@ fn every_session_row_restores() -> Res {
 #[test]
 fn every_session_row_exports() -> Res {
     let mut refused = 0;
+    let mut ledger_entries = 0;
     for row in session_rows()? {
         let export = row.restore()?.migration_export();
         if row.exports {
-            export.map_err(|error| format!("{}: {error:?}", row.label))?;
+            let export = export.map_err(|error| format!("{}: {error:?}", row.label))?;
+            for entry in &export.send_cross_psk_ledger {
+                assert!(
+                    !entry.psk_id.is_empty() && !entry.psk.is_empty(),
+                    "{}: ledger entry at epoch {} lost its id or value",
+                    row.label,
+                    entry.epoch
+                );
+                ledger_entries += 1;
+            }
         } else {
             assert!(export.is_err(), "{} exported", row.label);
             refused += 1;
         }
     }
     assert_eq!(refused, 1);
+    assert!(ledger_entries > 0, "no row carries a PSK ledger entry");
     Ok(())
 }
 

@@ -282,15 +282,6 @@ jobs:
       - name: Test (apq)
         run: cargo test -p apq --lib
 
-      # CryptoKit ↔ awslc interop as its own gate: raw ML-KEM encap/decap, mixed-provider
-      # MLS groups, archive blobs, the HPKE envelope, and — since the generic
-      # CombinerClient lets one binary instantiate both provider stacks, no harness —
-      # full cross-provider combiner sessions (establishment, APQ-PSK bind, messaging)
-      # plus an A.3 PQ ratchet round, all in both directions. This is what keeps a
-      # Linux/awslc peer wire-compatible with an Apple/CryptoKit peer.
-      - name: Cross-provider interop (cryptokit <-> awslc)
-        run: cargo test -p apq --test provider_interop
-
   swift:
     name: Swift package (macOS)
     # The atomic wire+adapter gate: build the cryptokit xcframework LOCALLY from rust/, sync

@@ -8,13 +8,8 @@
 //!
 //! `filter_proposals` runs on BOTH directions: on receive an error vetoes the peer's
 //! entire commit before it is applied; on send it fails a commit build whose proposal
-//! cache was poisoned (the session's `queue_proposal` is the only cache entry point,
-//! so a violation there is an upstream bug or an injected proposal — fail loudly
-//! rather than silently filter, the round recovers because the peer re-staples).
-//!
-//! This complements, and deliberately does not replace, the session-layer checks:
-//! `ensure_two_party` still guards every join (where no commit — and so no rules
-//! filter — runs) and re-asserts the roster after every applied commit.
+//! cache was poisoned — fail loudly rather than silently filter. It is part of the
+//! group config a restored group is loaded with.
 
 use mls_rs::{
     error::IntoAnyError,
@@ -79,7 +74,7 @@ impl MlsRules for TwoMlsRules {
     /// It carries an attestation only — it does not change group membership — so RFC 9420
     /// §12.4 leaves the path at the committer's discretion. The PQ half depends on that:
     /// a bind commit must stay pathless, or it carries an ML-KEM updatePath and grows past
-    /// a whole ML-KEM-768 ciphertext (`test_bind_pq_commit_is_pathless`).
+    /// a whole ML-KEM-768 ciphertext.
     ///
     /// Where a path IS wanted on the classical half — the FULL commit discharging an owed
     /// bind — [`Self::commit_options`] pins it explicitly. That is the one place this
@@ -172,9 +167,9 @@ impl MlsRules for TwoMlsRules {
 
         match roster.members_iter().count() {
             // The creation commit: the lone creator adds the single peer. This is how
-            // every half is born (`create_group_with_member` — classical groups at
-            // establishment, PQ groups at the A.3 bootstrap); external PSKs may ride
-            // it (the bound send group's cross-party / APQ PSKs).
+            // every half is born (classical groups at establishment, PQ groups at the
+            // A.3 bootstrap); external PSKs may ride it (the bound send group's
+            // cross-party / APQ PSKs).
             1 => {
                 if proposals.add_proposals().len() != 1 || !proposals.update_proposals().is_empty()
                 {

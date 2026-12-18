@@ -14,8 +14,6 @@ mod test_fixtures;
 
 pub use session::TwoMlsPqSession;
 
-use std::sync::Arc;
-
 #[uniffi::export]
 pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
@@ -526,14 +524,6 @@ pub struct ClientId {
     pub bytes: Vec<u8>,
 }
 
-/// The APQ epoch pair for the send group: the PQ side-band epoch and the classical
-/// (traditional) message epoch. Zeros until the corresponding group exists.
-#[derive(Debug, Clone)]
-pub struct ApqEpochs {
-    pub pq_epoch: u64,
-    pub classical_epoch: u64,
-}
-
 /// MLS group identifier.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct MlsGroupId {
@@ -547,157 +537,12 @@ pub struct CombinerGroupId {
     pub pq: MlsGroupId,
 }
 
-/// Transport rendezvous channel identifier.
-/// Derived per epoch via `exportSecret(label="rendezvous", context="TwoMLS", len=32)`.
-#[derive(Debug, Clone)]
-pub struct RendezvousId {
-    pub bytes: Vec<u8>,
-}
-
 // Digests cross this FFI as raw 32-byte values: SHA-256 over the stated object. That is
 // this library's OWN wire convention (matching the classical backend's values, so both
 // stacks bind the same bytes); the app layer wraps them in whatever typed-digest
 // encoding it uses. No app-layer type tags or enum values appear on this surface.
 
-/// Returned by `prepare_to_encrypt`. `proposal_message` is the staged Upd(self)
-/// proposal, raw — the exact message the paired `encrypt` staples and the peer
-/// independently digests; `proposal_hash` is its SHA-256. Both come from the same
-/// critical section, so a host binding a signature to the proposal (the anchor agent
-/// handoff signs `sha256(message)`, matching the classical backend) reads the bytes
-/// here and owns the digest convention — with no staged-slot read that a later prepare
-/// could have replaced. `encrypt` also binds `proposal_hash` into the app message's
-/// authenticated data, and the receiver reports the same value as
-/// `QueuedRemoteProposal.digest`. `did_commit` is false when stuck in a prior epoch
-/// (no pending remote proposal to commit).
-///
-/// PRE-ESTABLISHMENT carve-out (v15): an initiated session with no recv group yet
-/// prepares a NO-OP round — `proposal_message` is EMPTY (there is no recv group to
-/// stage an Upd into) and `proposal_hash` is the sha256 of the birth WELCOME instead,
-/// binding each pre-establishment app message to its establishment vector. The peer
-/// stages nothing from such frames (`DecryptResult.proposal` is absent).
-#[derive(Debug)]
-pub struct PrepareEncryptResult {
-    pub proposal_message: Vec<u8>,
-    pub proposal_hash: Vec<u8>,
-    /// The peer credential this round's commit CANONICALIZED, or `None` when it
-    /// canonicalized none — including on a committing round that folded nothing (a bind
-    /// discharging on its own; see `did_commit`). Not a synonym for `did_commit`.
-    pub committed_remote_client_id: Option<ClientId>,
-    pub did_commit: bool,
-}
-
-/// Returned by `encrypt`. `epochs` is the send group's APQ pair at send time —
-/// the PQ side-band epoch (0 while that half is deferred) and the classical
-/// message epoch the ciphertext was produced in.
-#[derive(Debug)]
-pub struct EncryptResult {
-    pub cipher_text: Vec<u8>,
-    pub sender: ClientId,
-    pub recipient: ClientId,
-    pub epochs: ApqEpochs,
-    /// The persistence `state_seq` this frame depends on: the seq at which the commit it
-    /// staples was persisted. If the frame publishes new stored-private-key material (it
-    /// staples a fresh commit), the app should wait until it has durably persisted this seq
-    /// before transmitting — otherwise a crash-restore could rewind past keys the peer will
-    /// rely on. A routine app message re-staples an already-persisted commit, so its
-    /// `depends_on_seq` is already durable and imposes no wait. See `ArchiveSink`.
-    ///
-    /// Boundary of the durability gate: only frames that publish key material are gated. A
-    /// routine app frame advances the sender ratchet but is NOT gated on that advance being
-    /// durable, so a crash-restore can rewind one generation and re-send it; MLS's per-message
-    /// random `reuse_guard` (RFC 9420 §5.3) is what bounds AEAD nonce reuse there (~2⁻³² residual),
-    /// not durability. This is deliberate — gating every app message on a disk write would be a
-    /// latency killer, and only key-material frames carry the rewind hazard the gate exists for.
-    pub depends_on_seq: u64,
-}
-
-/// Returned by `process_incoming`. Fields are `None` when not applicable to
-/// the message type (e.g. `application_message` is absent for proposals/commits).
-///
-/// When `pending_establishment` is `Some`, it is the ONLY populated field and
-/// NOTHING WAS PROCESSED: the frame carried a born-dedicated establishment
-/// handoff this session has not yet verified, the pause was a pure parse (no
-/// join, no consumption, no persist), and the frame must be re-presented via
-/// `process_incoming_approved` after the host verifies the envelope. Wrappers
-/// MUST surface this as a distinct, unmissable outcome — not an optional a
-/// caller can ignore.
-#[derive(Debug)]
-pub struct DecryptResult {
-    pub application_message: Option<MlsSenderMessage>,
-    pub proposal: Option<QueuedRemoteProposal>,
-    pub remote_commit: Option<CommitResult>,
-    pub pending_establishment: Option<PendingEstablishment>,
-}
-
-/// Contract 26: the paused surface of a born-dedicated establishment handoff.
-/// The host verifies `envelope` (the acceptor's signed delegation — its
-/// signatures bind the `welcome` bytes) out-of-band of this crate, derives the
-/// delegated creator id from the VERIFIED artifact, then re-presents the same
-/// frame via `process_incoming_approved(ciphertext, approved_envelope_digest:
-/// sha256(envelope), approved_welcome_digest: sha256(welcome),
-/// expected_creator:)` — BOTH digests, over exactly the two fields surfaced
-/// here, so the crate enforces the same (envelope, welcome) pair the host
-/// verified. Never resume a frame whose envelope failed verification — not
-/// resuming IS the rejection (nothing was consumed; the peer re-staples, and
-/// each re-delivery pauses again until the host classifies the session
-/// terminally).
-#[derive(Debug)]
-pub struct PendingEstablishment {
-    /// The opaque signed delegation blob, exactly as stapled by the acceptor.
-    pub envelope: Vec<u8>,
-    /// The spec-conformant `APQWelcome_A` bytes the envelope signs over — the
-    /// input the host's signature verification binds against.
-    pub welcome: Vec<u8>,
-}
-
-/// Decrypted application message with its verified sender identity.
-#[derive(Debug)]
-pub struct MlsSenderMessage {
-    pub app_message_data: Vec<u8>,
-    pub sender_client_id: ClientId,
-    pub epoch: u64,
-}
-
-/// A remote proposal queued for app-layer acceptance. `sender` sent the
-/// proposal; `proposing` is the client being proposed (differs when a client
-/// proposes its own rotation). `digest` is the SHA-256 of the proposal message
-/// (equal to the sender's `PrepareEncryptResult.proposal_hash`); `context` is
-/// the SHA-256 of the receive group's group id, used for ordering against the
-/// app-level sequence number.
-#[derive(Debug, Clone)]
-pub struct QueuedRemoteProposal {
-    pub digest: Vec<u8>,
-    pub sender: ClientId,
-    pub proposing: ClientId,
-    pub context: Vec<u8>,
-}
-
-/// Result of processing a remote commit. `new_sender` is `None` in
-/// steady-state commits where only the recipient rotated.
-#[derive(Debug)]
-pub struct CommitResult {
-    pub new_sender: Option<ClientId>,
-    pub new_recipient: ClientId,
-}
-
-/// Credential state for one send direction. `Pending` means a rotation commit
-/// was sent but the opposing side has not yet committed their half.
-#[derive(Debug, Clone)]
-pub enum PrincipalState {
-    Sync { client_id: ClientId },
-    Pending { old: ClientId, new: ClientId },
-}
-
-impl PrincipalState {
-    /// The current active client ID: the live identity for `Sync`, the pre-rotation one for `Pending`.
-    pub fn client_id(&self) -> ClientId {
-        match self {
-            Self::Sync { client_id } | Self::Pending { old: client_id, .. } => client_id.clone(),
-        }
-    }
-}
-
-/// Opaque serialised state as pushed to an [`ArchiveSink`]. Sessions restore from the
+/// Opaque serialised state as persisted by the host. Sessions restore from the
 /// two newest slots via `TwoMlsPqSession.restore(core:checkpoint:)`; invitations from
 /// their monolithic checkpoint via `TwoMlsPqInvitation.restore(archive:)`.
 #[derive(Debug, uniffi::Record)]
@@ -705,130 +550,11 @@ pub struct Archive {
     pub bytes: Vec<u8>,
 }
 
-/// Which persistence slot a pushed blob targets — see [`ArchiveSink`]. `Core` holds
-/// everything except the two ML-KEM ratchet trees and is rewritten on every classical
-/// mutation; `Checkpoint` is the complete state (incl. the PQ trees) and is written on every
-/// PQ-touching mutation and at birth. Each slot is upserted atomically and independently, and
-/// a `Core` is only ever consistent with the latest `Checkpoint` (the PQ trees never change
-/// between checkpoints), so restore needs no cross-slot transaction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BlobKind {
-    Core,
-    Checkpoint,
-}
-
-/// Foreign-implemented persistence hook: the object PUSHES its new state after every
-/// state-advancing mutation, inverting the old pull-`archive()` model (which was a move, not a
-/// copy — misusing it re-armed AEAD nonce reuse). Pass one per object at construction (or
-/// `None` to opt out, e.g. in tests).
-///
-/// Contract on the implementer:
-/// - `persist` is called OUTSIDE the object lock, on the calling Rust thread. It MUST be
-///   enqueue-only and non-blocking, and MUST NOT synchronously re-enter this library.
-/// - Exactly one blob per call. Atomically upsert the slot named by `kind` (write-temp-rename,
-///   or a DB row) — a single-object write, never a multi-object one.
-/// - Persists can arrive out of order; keep the newest `seq` per `kind`.
-/// - `archive` is PLAINTEXT SECRET MATERIAL (signing keys, epoch secrets, KEM material) — seal
-///   it before writing (the key belongs in the platform keystore).
-///
-/// Driving the object: mutate each session/invitation SEQUENTIALLY — one state-advancing FFI
-/// call at a time per object. The seq/blob-kind model assumes this. Concurrent mutation of one
-/// object can interleave pushes; the worst case a lost or out-of-order checkpoint across a crash
-/// then restores fail-closed (`ArchiveInvalid`), never a stale-PQ splice — an availability loss,
-/// not a safety one.
-///
-/// Transmission stays the app's concern: outbound frames carry `depends_on_seq`, and the app
-/// waits until it has durably persisted that `seq` before transmitting frames that publish
-/// stored-private-key material. "Durably persisted seq N" means CONTIGUOUSLY up to N — persist
-/// blobs in `seq` order so a durable `Core` at seq N implies the earlier `Checkpoint` bearing the
-/// PQ keys is durable too.
-pub trait ArchiveSink: Send + Sync {
-    fn persist(&self, seq: u64, kind: BlobKind, archive: Vec<u8>);
-}
-
-#[derive(Debug)]
-pub struct EpochRendezvous {
-    pub epoch: u64,
-    pub rendezvous_id: RendezvousId,
-}
-
-/// Combiner group IDs and per-epoch rendezvous channels the transport should
-/// listen on. Returned by `should_listen_on`.
-#[derive(Debug)]
-pub struct ListenChannels {
-    pub send_group: CombinerGroupId,
-    pub rendezvous_by_epoch: Vec<EpochRendezvous>,
-}
-
 /// MLS cipher suite identified by its IANA-registered u16 value (RFC 9420 §17.1).
 /// Private-range values (0xF000–0xFFFF) are used for suites pending IANA assignment.
 #[derive(Debug, uniffi::Object)]
 pub struct MlsCipherSuite {
     value: u16,
-}
-
-impl MlsCipherSuite {
-    // RFC 9420 §17.1
-    pub const DHKEM_X25519_AES128: u16 = 0x0001;
-    pub const DHKEM_P256_AES128: u16 = 0x0002;
-    pub const DHKEM_X25519_CHACHA: u16 = 0x0003;
-    pub const DHKEM_X448_AES256: u16 = 0x0004;
-    pub const DHKEM_P521_AES256: u16 = 0x0005;
-    pub const DHKEM_X448_CHACHA: u16 = 0x0006;
-    pub const DHKEM_P384_AES256: u16 = 0x0007;
-    // Private range (0xF000–0xFFFF) — pending IANA assignment
-    /// MLS_128_ML_KEM_768_AES128GCM_SHA256_Ed25519 (0xFDEA, FIPS 203).
-    /// Private-range value; not assigned by draft-ietf-mls-pq-ciphersuites.
-    pub const ML_KEM_768: u16 = 0xFDEA;
-}
-
-impl MlsCipherSuite {
-    /// Construct from a raw IANA cipher suite value.
-    pub fn new(value: u16) -> Arc<Self> {
-        Arc::new(Self { value })
-    }
-
-    /// MLS_128_ML_KEM_768_AES128GCM_SHA256_Ed25519 (0xFDEA, FIPS 203)
-    pub fn ml_kem_768() -> Arc<Self> {
-        Arc::new(Self {
-            value: Self::ML_KEM_768,
-        })
-    }
-
-    /// MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519 (0x0001)
-    pub fn x25519_aes128() -> Arc<Self> {
-        Arc::new(Self {
-            value: Self::DHKEM_X25519_AES128,
-        })
-    }
-
-    /// MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519 (0x0003)
-    pub fn x25519_chacha() -> Arc<Self> {
-        Arc::new(Self {
-            value: Self::DHKEM_X25519_CHACHA,
-        })
-    }
-
-    /// True if this suite is the post-quantum component of the declared Combiner pair
-    /// (`TwoMlsSuite::CURRENT.pair().pq` — ML-KEM-768 today), the PQ half TwoMLS handles.
-    /// Use `is_combiner_classical` to identify the classical half before routing — do not
-    /// route a Combiner classical KP to mls-rs-uniffi-ios. Reads the declared suite, not a
-    /// local constant, so these routing predicates track a future suite variant.
-    ///
-    /// (Renamed from `is_supported` in binding contract v4: the name always meant "is the PQ
-    /// combiner suite", not "is a supported suite".)
-    pub fn is_combiner_pq(&self) -> bool {
-        self.value == u16::from(crate::suite::TwoMlsSuite::CURRENT.pair().pq)
-    }
-
-    /// True if this suite is the classical component of the declared Combiner pair
-    /// (`TwoMlsSuite::CURRENT.pair().classical` — 0x0003 today). When a key package with
-    /// this suite is paired with the declared PQ key package, both belong to TwoMLS as a
-    /// `CombinerKeyPackage` — do not route the classical half to mls-rs-uniffi-ios
-    /// independently.
-    pub fn is_combiner_classical(&self) -> bool {
-        self.value == u16::from(crate::suite::TwoMlsSuite::CURRENT.pair().classical)
-    }
 }
 
 #[uniffi::export]
@@ -1069,17 +795,6 @@ pub enum TwoMlsPqError {
     // renumber the survivors).
     #[error("no ledgered attachment component for the requested epoch")]
     AttachmentComponentUnavailable,
-}
-
-/// The protocol digest over `bytes` — the single hashing primitive behind every
-/// digest this crate emits (proposal digests, ordering contexts, session ids).
-/// A facet of the declared suite (`TwoMlsSuite::CURRENT.digest`, SHA-256 today),
-/// dispatched infallibly. One implementation, so the "both sides derive the same
-/// value" invariants cannot split across call sites. The name stays `sha256`
-/// while the current suite's hash is SHA-256; a suite whose digest differs
-/// renames it.
-pub(crate) fn sha256(bytes: &[u8]) -> Vec<u8> {
-    crate::suite::TwoMlsSuite::CURRENT.digest(bytes)
 }
 
 impl From<mls_rs::error::MlsError> for TwoMlsPqError {

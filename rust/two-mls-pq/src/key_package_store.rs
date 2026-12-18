@@ -50,13 +50,10 @@ use crate::providers::{Classical, Pq};
 /// build's pinned crypto providers (see `crate::providers`).
 pub(crate) type CombinerClient = apq::CombinerClient<SyntheticKeyPackageStore, Classical, Pq>;
 pub(crate) type CombinerGroup = apq::CombinerGroup<SyntheticKeyPackageStore, Classical, Pq>;
-pub(crate) type MlsClient = apq::MlsClient<SyntheticKeyPackageStore, Classical>;
-pub(crate) type MlsGroup = apq::MlsGroup<SyntheticKeyPackageStore, Classical>;
 pub(crate) type PqMlsGroup = apq::PqMlsGroup<SyntheticKeyPackageStore, Pq>;
-pub(crate) type PqMlsClient = apq::PqMlsClient<SyntheticKeyPackageStore, Pq>;
 
 #[derive(Clone, Default)]
-pub struct SyntheticKeyPackageStore {
+pub(crate) struct SyntheticKeyPackageStore {
     entries: Arc<Mutex<HashMap<Vec<u8>, KeyPackageData>>>,
     // `Some` while a capture is in progress; inserts are recorded here as well as stored,
     // so the caller can pull out exactly what a single generate call produced.
@@ -65,30 +62,22 @@ pub struct SyntheticKeyPackageStore {
 
 impl SyntheticKeyPackageStore {
     /// A store preloaded with a fixed set of key packages (an Invitation's KP(s)).
-    pub fn preloaded(entries: impl IntoIterator<Item = KeyPackageSecret>) -> Self {
+    pub(crate) fn preloaded(entries: impl IntoIterator<Item = KeyPackageSecret>) -> Self {
         Self {
             entries: Arc::new(Mutex::new(entries.into_iter().collect())),
             capture: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// The **invitation** role: a store fixed to the invitation's own key package, which
-    /// mls-rs `get`s while joining a welcome and `delete`s once it has consumed it. It is a
-    /// serving interface, nothing more — the invitation, not this store, owns key-package
-    /// lifetime (see `two-mls-pq/src/key_packages.rs`).
-    pub fn for_invitation(entries: impl IntoIterator<Item = KeyPackageSecret>) -> Self {
-        Self::preloaded(entries)
-    }
-
     /// Begin recording inserts. Pairs with [`stop_capture`](Self::stop_capture). Note the
     /// port records on `insert` only (the Swift original also captured on `get`); that is
     /// sufficient here because invitation generation is always generate ⇒ insert.
-    pub fn start_capture(&self) {
+    pub(crate) fn start_capture(&self) {
         *self.capture.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
     }
 
     /// Stop recording and return the key package(s) inserted since `start_capture`.
-    pub fn stop_capture(&self) -> Vec<KeyPackageSecret> {
+    pub(crate) fn stop_capture(&self) -> Vec<KeyPackageSecret> {
         self.capture
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -98,32 +87,14 @@ impl SyntheticKeyPackageStore {
 
     /// Run `f` (a key-package generation) while capturing, returning its result alongside
     /// exactly the key package(s) mls-rs inserted during the call.
-    pub fn capture<T>(&self, f: impl FnOnce() -> T) -> (T, Vec<KeyPackageSecret>) {
+    pub(crate) fn capture<T>(&self, f: impl FnOnce() -> T) -> (T, Vec<KeyPackageSecret>) {
         self.start_capture();
         let out = f();
         (out, self.stop_capture())
     }
 
-    /// Drop all stored key packages. Used on the client after captured material has been
-    /// moved into an Invitation, so the client retains no key-package private data.
-    pub fn purge_all(&self) {
-        self.entries
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-    }
-
-    /// Insert one key package's private material — the SESSION-owned custody path (the
-    /// pre-committed A.3 bootstrap KP secret is injected just-in-time before the
-    /// Welcome' join, mirroring how `inject_send_psks` fills the PSK stores).
-    pub(crate) fn insert_entry(&self, secret: KeyPackageSecret) {
-        self.do_insert(secret.0, secret.1);
-    }
-
-    /// Remove one key package's private material by storage id — the counterpart of
-    /// [`insert_entry`](Self::insert_entry): the just-in-time injection is cleaned up as
-    /// soon as the join has consumed it (and a generate whose secret moves into session
-    /// custody is removed here so it is not double-homed in the client archive).
+    /// Remove one key package's private material by storage id, so a secret that moves into
+    /// session custody is not double-homed in the client archive.
     pub(crate) fn remove_entry(&self, id: &[u8]) {
         self.do_delete(id);
     }
@@ -132,7 +103,7 @@ impl SyntheticKeyPackageStore {
     /// a deterministic byte order. Used by session archival to carry the client's retained
     /// key-package private material (e.g. an initiator's return-group key package, minted but
     /// not yet consumed by the peer's return welcome) across a self-contained restore.
-    pub fn all_entries(&self) -> Vec<KeyPackageSecret> {
+    pub(crate) fn all_entries(&self) -> Vec<KeyPackageSecret> {
         let mut entries: Vec<KeyPackageSecret> = self
             .entries
             .lock()
@@ -192,30 +163,5 @@ impl KeyPackageStorage for SyntheticKeyPackageStore {
 
     fn get(&self, id: &[u8]) -> Result<Option<KeyPackageData>, Self::Error> {
         Ok(self.do_get(id))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A dummy key package with distinct secret-key bytes so `get` can confirm identity.
-    fn dummy(id: &[u8]) -> KeyPackageSecret {
-        let pkg = KeyPackageData::new(id.to_vec(), vec![0xAA; 32].into(), vec![0xBB; 32].into(), 0);
-        (id.to_vec(), pkg)
-    }
-
-    #[test]
-    fn serving_store_honors_mls_rs_delete() {
-        let id = b"kp".to_vec();
-        let mut store = SyntheticKeyPackageStore::for_invitation([dummy(&id)]);
-        assert!(store.get(&id).unwrap().is_some());
-        // The store is a serving interface: mls-rs deletes a key package once it has joined
-        // with it, and the store honors that so nothing lingers to migrate into the session.
-        store.delete(&id).unwrap();
-        assert!(
-            store.get(&id).unwrap().is_none(),
-            "the serving store must drop a key package mls-rs has consumed"
-        );
     }
 }

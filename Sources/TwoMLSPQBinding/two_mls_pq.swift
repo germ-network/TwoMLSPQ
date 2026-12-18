@@ -695,8 +695,7 @@ public protocol TwoMlsPqInvitationProtocol: AnyObject, Sendable {
      * material is gone); the caller then mints an `identity: nil` archive.
      *
      * Emits PLAINTEXT SECRET material (signing keys, HPKE secret keys) — the caller seals:
-     * this inherits the `ArchiveSink` contract, where the host is responsible for
-     * encrypting any persisted form. The signature PUBLIC keys are derived here from the
+     * the host is responsible for encrypting any persisted form. The signature PUBLIC keys are derived here from the
      * stored secrets so the payload is byte-complete for the mint's cross-checks.
      *
      * PQ HPKE secret keys are exported in the **CryptoKit private-key representation**
@@ -762,10 +761,9 @@ open class TwoMlsPqInvitation: TwoMlsPqInvitationProtocol, @unchecked Sendable {
 
     
     /**
-     * Materialise a live invitation from its serialised bytes — the output of
-     * `TwoMlsPqPrincipal.generateInvitation` on first use, or a pushed checkpoint blob on
-     * restore. Named `restore`, not `new`: the state lives in the bytes and this mints none of
-     * it (mirrors the session's `restore`).
+     * Materialise a live invitation from its serialised archive bytes. Named `restore`,
+     * not `new`: the state lives in the bytes and this mints none of it (mirrors the
+     * session's `restore`).
      */
 public static func restore(archive: Data)throws  -> TwoMlsPqInvitation  {
     return try  FfiConverterTypeTwoMlsPqInvitation_lift(try rustCallWithError(FfiConverterTypeTwoMlsPqError_lift) {
@@ -785,8 +783,7 @@ public static func restore(archive: Data)throws  -> TwoMlsPqInvitation  {
      * material is gone); the caller then mints an `identity: nil` archive.
      *
      * Emits PLAINTEXT SECRET material (signing keys, HPKE secret keys) — the caller seals:
-     * this inherits the `ArchiveSink` contract, where the host is responsible for
-     * encrypting any persisted form. The signature PUBLIC keys are derived here from the
+     * the host is responsible for encrypting any persisted form. The signature PUBLIC keys are derived here from the
      * stored secrets so the payload is byte-complete for the mint's cross-checks.
      *
      * PQ HPKE secret keys are exported in the **CryptoKit private-key representation**
@@ -863,11 +860,8 @@ public protocol TwoMlsPqSessionProtocol: AnyObject, Sendable {
     /**
      * This session's OWN send-group id — the classical half is present from
      * creation, the PQ half empty until its deferred bootstrap (A.3). A per-endpoint
-     * value: each side's send group differs. The mirror of
-     * [`receive_group_id`](Self::receive_group_id) — my send group is the peer's receive
-     * group — which is what makes the INITIATOR's send-group id a shared identifier both
-     * parties can name (the initiator by this accessor, the acceptor by `receive_group_id`).
-     * That randomly-seeded, per-session group id is the session identifier; there is no
+     * value: each side's send group differs. The initiator's send-group id is the shared
+     * identifier both parties can name — it is the peer's receive group. That randomly-seeded, per-session group id is the session identifier; there is no
      * separate derived id (a hash of the two client ids would be a pair fingerprint, not a
      * session id — the same pair's every session would share it).
      */
@@ -943,8 +937,7 @@ open class TwoMlsPqSession: TwoMlsPqSessionProtocol, @unchecked Sendable {
 
     
     /**
-     * Restore from the two pushed blobs (`ArchiveSink`): the last `core` and the last full
-     * `checkpoint`. Reconciles in one place — the PQ ratchet trees always come from the
+     * Restore from the two persisted blobs: the last `core` and the last full `checkpoint`. Reconciles in one place — the PQ ratchet trees always come from the
      * `checkpoint`; identity/classical/meta from whichever of the two has the higher
      * `state_seq` (a `core` written after a checkpoint is always consistent with it, since
      * the PQ trees never change between checkpoints). A `core` whose PQ-epoch manifest does
@@ -967,11 +960,8 @@ public static func restore(core: Archive?, checkpoint: Archive?)throws  -> TwoMl
     /**
      * This session's OWN send-group id — the classical half is present from
      * creation, the PQ half empty until its deferred bootstrap (A.3). A per-endpoint
-     * value: each side's send group differs. The mirror of
-     * [`receive_group_id`](Self::receive_group_id) — my send group is the peer's receive
-     * group — which is what makes the INITIATOR's send-group id a shared identifier both
-     * parties can name (the initiator by this accessor, the acceptor by `receive_group_id`).
-     * That randomly-seeded, per-session group id is the session identifier; there is no
+     * value: each side's send group differs. The initiator's send-group id is the shared
+     * identifier both parties can name — it is the peer's receive group. That randomly-seeded, per-session group id is the session identifier; there is no
      * separate derived id (a hash of the two client ids would be a pair fingerprint, not a
      * session id — the same pair's every session would share it).
      */
@@ -1052,7 +1042,7 @@ public func FfiConverterTypeTwoMlsPqSession_lower(_ value: TwoMlsPqSession) -> U
 
 
 /**
- * Opaque serialised state as pushed to an [`ArchiveSink`]. Sessions restore from the
+ * Opaque serialised state as persisted by the host. Sessions restore from the
  * two newest slots via `TwoMlsPqSession.restore(core:checkpoint:)`; invitations from
  * their monolithic checkpoint via `TwoMlsPqInvitation.restore(archive:)`.
  */
@@ -4567,19 +4557,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_two_mls_pq_checksum_method_mlsciphersuite_value() != 46029) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_migration_export() != 43948) {
+    if (uniffi_two_mls_pq_checksum_method_twomlspqinvitation_migration_export() != 2687) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_method_twomlspqsession_send_group_id() != 9016) {
+    if (uniffi_two_mls_pq_checksum_method_twomlspqsession_send_group_id() != 43311) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_two_mls_pq_checksum_method_twomlspqsession_migration_export() != 39391) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_constructor_twomlspqinvitation_restore() != 29080) {
+    if (uniffi_two_mls_pq_checksum_constructor_twomlspqinvitation_restore() != 48057) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_two_mls_pq_checksum_constructor_twomlspqsession_restore() != 61833) {
+    if (uniffi_two_mls_pq_checksum_constructor_twomlspqsession_restore() != 16632) {
         return InitializationResult.apiChecksumMismatch
     }
 
