@@ -1,0 +1,10 @@
+[
+  {
+    "api" : "openInitial",
+    "bytes" : "QAQAALjZnEpPVM\/QD\/tzhDVhs8RQydDC1sPp3XLf7aaqaXFW+5thrhROTL4agmbgPbu59vLVCh97KJY5pXRchXcTp\/q2CfXpLeQ\/vVkcLvuaI+I3Kxq5L9BReMI5wkCcdcLc7tu7j3fr5rSqffX81BAG6DxWq9\/n6Zbl0rBwDFel3AkhcvWQgGfdxhXVBLxFjaYlD8e1R+ClmsURcTBm1ebVYRqKx3bGGfg5wzpKl7TA3Ro7++flcnJIMSdOAmy0zsR8cSJvqpTUudo4TawIq\/PxjJtpW4IlOasTU8PT06ba71dMNwt9Voo5KABf5t0\/VvClJMRmbX1fIVhTT6Eotn9HLBZd4TEC4JWtWvqOkd0wMr18lj7KwKdjmKw+W7JFIEqFGMjnF8dREoLdLt+pZu\/JrzttZUCE6rauOAxOz4j5ZOneCqqu1O312MXCphb1PI9dN7w87fAEgTPtMmhATI6SvALOh6b0u80xf2tF59hgEudPHQ5kJ92wo\/gDbvwR4B4TrC4csT5k3rlqFgueGXKKgH\/09N4uiDB\/HAVgkeajmRSGpMjNYbhG5CB5qGmAKIUW2o6UrR8m704Dcrvx\/C1c0Jdj8FO2kZgVZsjiARMGQHBufcGKgkOswyXyupCnr91QhnSzxeIvRCOSlexA\/l42clIzMcWX4dr1ACVblUr+8aR6cW2NggNhg6uTdH49FEp9wIGWCoL28FMef6lRa09TBaLtArVUuyLR6vrbOzDK\/2w8b0LVZfdm30sm8HsS9awmQTzXTPH5QQho\/Nj9dNw4USTyMuxwErY3p8YBsHmHMISvSF6erZ1gfuJxpsBGzLugoLin+h1yQ15GGwdCLBv7qRQTxfbL3jp0fTGIG3gLbG0lgqNnU5QsByQQY0RU\/jUbHfoPEQyjgBmdq0D9IiS3mwjf8yHPA+xIisfQo6EBdurWxWuoPy0aUgQ4SsayYzW8CYed7rznMmiVxWt4eoW0KGZgzWwAujrupJ9JQCu9JpL7OT2cuQwzxwByRhJhKW5+zAzD5Z1u4tgP6h+DGlcSvtIuBYeClC5OCujdteFDoOs5dlmKmDuqrluCmvSM4KEP0uYeCZaqBwgul60JR+t6h7k27sDjutxlkcFkLbi72VG1WiF3TfJHGerSewPpFzMJqBoeAM4m13cptmokD5TI1UnW5ms9BOd\/rNusC3z6i4b36KyB+Q3I\/Q9twYtYle0K8IifLbipOcYxjmbgKLS4cYmTSdM49oyAI+BRzTkMy2G99L+OtRjDTLrzdiCGkHA0AVxyjrBPuawk50kCU9LNIYZvFCm4hJ+JBfQD096yTzopsx1kBymq4O0irikMOheHsvysXZdCwCJdG7ETnBny55ANvJ9UvEBNVru4IepE\/X4cwZpA4sfzRwNxOfZ2sJXYqhc7Db4lMEg4ZZ6dBcUk0uFwvLVCQ1P8v0JMsHFR\/JsJQ0vZ+\/9bnD+ZmFWO2\/zPs4RlHB\/d2eixnvmMqRNB+wW576tqF5DsQfx7osmTOeiQalZlhL0=",
+    "expected" : "establishment appPayload=differential payload",
+    "receiver" : "invitation",
+    "sender" : "peer",
+    "step" : 0
+  }
+]

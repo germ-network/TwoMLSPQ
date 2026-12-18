@@ -21,5 +21,5 @@ fails the whole PR on it. Before pushing, run what CI gates on:
 
 - `cargo fmt --all -- --check`
 - `taplo fmt --check` — `Cargo.toml` formatting
-- `cargo clippy --all-targets --features awslc,benchmark_util -- -D warnings`
+- `cargo clippy --all-targets --features awslc -- -D warnings`
 - `cargo clippy -p apq --all-targets -- -D warnings`

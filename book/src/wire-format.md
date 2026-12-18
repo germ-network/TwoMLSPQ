@@ -1,5 +1,7 @@
 # Wire Format
 
+> **Reference only.** This chapter describes the live engine that wrote the stored rows. This package only reads those rows: the operations named here are not part of its API (see the [API Reference](./api-reference.md)).
+
 Session-path blobs are tagged frames — no bare MLS messages ride the wire. The §A.1
 **invitation-channel envelope is the exception**: it is a raw HPKE blob with **no outer tag**
 (`[u32-LE kem_output_len][kem_output][ciphertext]`), because the transport channel already

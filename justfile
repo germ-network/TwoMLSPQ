@@ -26,12 +26,6 @@ test:
 # NB: the --all-features recipes above assume an Apple host (cryptokit is Apple-only and
 # wins the provider precedence there); on Linux use explicit `--features awslc,…` instead.
 
-bench:
-    cd rust && cargo bench -p two-mls-pq --features "benchmark_util awslc"
-
-bench-pq:
-    cd rust && cargo bench -p two-mls-pq --features "benchmark_util cryptokit"
-
 # Debug-build the binding into repo-root bindings/ (dev convenience; the released binding
 # comes from scripts/buildIosDynamic.sh, not this).
 bindgen:
@@ -47,19 +41,9 @@ build-ios:
 
 # Local build-and-test loop (macOS 26): build the xcframework, re-sync the vendored binding,
 # and run the Swift tests against the LOCAL build — no release needed. Extra args pass through
-# to `swift test` (e.g. `just swift-test --filter LifecycleTests`).
+# to `swift test` (e.g. `just swift-test --filter CorpusReaderTests`).
 swift-test *ARGS:
     bash scripts/swiftTestLocal.sh {{ARGS}}
-
-# The randomized differential harness against the DEPLOYED production pin
-# (two-mls-pq@c501f9d, mls-rs b43703f). Builds the pin's binding + xcframework in a worktree,
-# swaps them into the tree, runs only the differential suite, then restores main's binding.
-# The Swift engine leg resolves twomlspq-swift MAIN by default; TWOMLSPQ_SWIFT_LOCAL=release
-# falls back to the released tag. Extra args pass through to `swift test`;
-# `DIFFERENTIAL_SEED_MAX` widens the sweep.
-# See Tests/TwoMLSPQMigrateTests/Differential/README.md.
-differential-deployed *ARGS:
-    bash scripts/differentialDeployed.sh {{ARGS}}
 
 # Requires `cargo install mdbook` (and optionally mdbook-mermaid; see book/book.toml).
 book:

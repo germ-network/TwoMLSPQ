@@ -1,5 +1,7 @@
 # Carried Encodings
 
+> **Reference only.** This chapter describes the live engine that wrote the stored rows. This package only reads those rows: the operations named here are not part of its API (see the [API Reference](./api-reference.md)).
+
 TwoMLSPQ holds bytes it does not interpret: the principal's `ClientId`, the app-state
 binding welded into a key package, the app payload riding an establishment envelope.
 This chapter is about what that costs. Carrying a value opaquely is not the same as
@@ -56,8 +58,7 @@ faithfully compare the new bytes against the old ones and report an identity mis
 
 ## The app binding is a derived equality
 
-The `AppBinding` extension (the `app_binding` threaded through `initiate` / `receive`,
-see [API Reference](./api-reference.md)) is different in kind,
+The `AppBinding` extension (the `app_binding` threaded through `initiate` / `receive`) is different in kind,
 and the difference matters. It is **equality-compared, not parsed**, and it is
 **derived independently on both ends** from shared inputs — in the Germ stack, the two
 anchor DIDs in lexical order. Self-description does not protect a value like this:

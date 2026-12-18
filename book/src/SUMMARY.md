@@ -11,5 +11,3 @@
 - [Protocol Flows](./protocol-flows.md)
 - [PSK Binding](./psk-binding.md)
 - [API Reference](./api-reference.md)
-- [Walkthrough: Alice & Bob](./walkthrough.md)
-- [Benchmarks](./benchmarks.md)

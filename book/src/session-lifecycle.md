@@ -1,5 +1,7 @@
 # Session Lifecycle
 
+> **Reference only.** This chapter describes the live engine that wrote the stored rows. This package only reads those rows: the operations named here are not part of its API (see the [API Reference](./api-reference.md)).
+
 ## Establishment
 
 1. **`TwoMlsPqSession::initiate(client, their_kp, app_binding)`** — Alice

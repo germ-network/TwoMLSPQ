@@ -27,7 +27,7 @@ public struct SessionError: Error, Sendable {
 		/// layer — re-establish the session out of band (the app's re-exchange path). Distinct
 		/// from restore-recovery, which is `.retryLater` + `isReceiveBroken`.
 		case reestablish
-		/// A peer credential needs authorizing: approve the fresh proposal (`queueProposal`) and
+		/// A peer credential needs authorizing: approve the fresh proposal and
 		/// reprocess — the staple re-rides.
 		case approveAndReprocess
 		/// The object (invitation / persisted blobs) is spent or unusable; discard it and
@@ -88,7 +88,7 @@ public struct SessionError: Error, Sendable {
 		/// any frame — re-establish.
 		case epochDesync
 		/// A peer bind staple failed to apply AFTER the round's secret was consumed: receiving is
-		/// poisoned (every further processIncoming refuses with this code; the peer re-staples the
+		/// poisoned (every further incoming frame refuses with this code; the peer re-staples the
 		/// same unappliable bind), while SENDING is unaffected. Not reachable from an honest peer.
 		/// Healed by restoring the last persisted state — poll `isReceiveBroken` to decide urgency
 		/// by role (receive-critical: now; send-mostly: deferred).
@@ -118,7 +118,7 @@ public struct SessionError: Error, Sendable {
 		/// waiting to trip over the error — worth doing because A.3's wedge otherwise looks
 		/// healthy (`isFullyEstablished` still reports true).
 		case bindTriggerFailed
-		/// The AS rejected a credential succession — authorize the fresh proposal (`queueProposal`)
+		/// The AS rejected a credential succession — authorize the fresh proposal
 		/// and reprocess.
 		case credentialRejected
 		/// A single-use invitation is spent. Discard it (use last-resort).
@@ -126,24 +126,17 @@ public struct SessionError: Error, Sendable {
 		/// Persisted blobs are corrupt / incompatible (version or PQ-epoch manifest mismatch).
 		/// Discard and re-establish; regenerate state.
 		case archiveInvalid
-		/// A persisted session archive whose checkpoint slot is not yet sealed. The state is NOT
-		/// KNOWN-CORRUPT — the gap is structural, not corruption, so do NOT discard or re-establish
-		/// over it (that is `archiveInvalid`'s job).
-		///
-		/// A checkpoint is minted only by a PQ round on the LIVE session that persisted this
-		/// archive. An archive whose establishing process exited before any PQ round cannot
-		/// self-heal by retrying — that gap is closed by the engine surfacing the acceptor
-		/// baseline at establishment.
-		///
-		/// Scoped today to the one nil-checkpoint guard in the downstream restore leaf
-		/// (CoreAppLogic `TwoMLSSessionRestore`); never produced by TwoMLSPQ's own
-		/// `SessionErrorBridge` (crate errors map elsewhere).
+		/// A session row that cannot be handled yet, though it is NOT KNOWN-CORRUPT — do NOT
+		/// discard or re-establish over it (that is `archiveInvalid`'s job). Two sources:
+		/// an archive whose checkpoint slot is not yet sealed (the downstream restore leaf's
+		/// nil-checkpoint guard, which retrying cannot heal on its own), and an internal MLS
+		/// failure during a migration export (the row is kept).
 		case checkpointPending
 		/// The remote key package's credential doesn't match the authenticated identity. The
 		/// invitation is NOT consumed.
 		case identityMismatch
 		/// The A.3 bootstrap key package does not match the commitment the establishment payload
-		/// signed (`H(initiator's PQ keyPackage)`, threaded into `receive`). A substituted/tampered
+		/// signed (`H(initiator's PQ keyPackage)`, pinned when the acceptor joined). A substituted/tampered
 		/// KP′, or a malformed commitment — never honest traffic; the round is rejected before any
 		/// group is stood up, session state untouched.
 		case bootstrapKpMismatch
@@ -230,7 +223,8 @@ public struct SessionError: Error, Sendable {
 				// let an exit ack them away.
 				return .retryLater
 			case .checkpointPending:
-				// Not corruption: retry the restore and keep the artifact — no frame to spool.
+				// Not corruption: retry the restore or the export from a fresh reload and keep
+				// the artifact — no frame to spool.
 				return .retryLater
 			case .credentialRejected:
 				return .approveAndReprocess

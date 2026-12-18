@@ -1,5 +1,7 @@
 # Header Encryption
 
+> **Reference only.** This chapter describes the live engine that wrote the stored rows. This package only reads those rows: the operations named here are not part of its API (see the [API Reference](./api-reference.md)).
+
 > **Status: implemented.** Two key families — the classical half (`HeaderKey`) sealing
 > message-path frames and the A.4 legs, the PQ half (`HeaderKeyPQ`) sealing the A.3/A.5
 > frames, each keyed by its own ratchet's epoch — plus the **initiator's first frame**, which
