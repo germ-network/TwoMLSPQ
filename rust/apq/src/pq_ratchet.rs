@@ -311,59 +311,6 @@ pub fn apply_injected_commit<Cfg: MlsConfig>(
     Ok((apq_psk, attestation))
 }
 
-/// Benchmark fixture (never enabled in production): the "old" APQ-faithful per-round PQ cost — a
-/// self-Update commit on a PQ group carrying a full updatePath (leaf + path keys + ciphertext),
-/// for comparison against the pathless PSK-injection commit. Uses a path-required client to
-/// force the updatePath. The caller supplies its PQ provider and suite (see `ApqMode`).
-#[cfg(feature = "benchmark_util")]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-pub fn full_pq_updatepath_commit_size<P>(provider: P, suite: mls_rs::CipherSuite) -> usize
-where
-    P: mls_rs::CryptoProvider + Clone,
-{
-    use mls_rs::client_builder::ClientBuilder;
-    use mls_rs::identity::basic::{BasicCredential, BasicIdentityProvider};
-    use mls_rs::identity::SigningIdentity;
-    use mls_rs::mls_rules::{CommitOptions, DefaultMlsRules};
-    use mls_rs::{CipherSuiteProvider, ExtensionList};
-
-    let rules =
-        DefaultMlsRules::new().with_commit_options(CommitOptions::new().with_path_required(true));
-    let build = |rules: DefaultMlsRules| {
-        let cs = provider.cipher_suite_provider(suite).unwrap();
-        let (sk, pk) = cs.signature_key_generate().unwrap();
-        let signing = SigningIdentity::new(
-            BasicCredential::new(pk.as_ref().to_vec()).into_credential(),
-            pk,
-        );
-        ClientBuilder::new()
-            .crypto_provider(provider.clone())
-            .identity_provider(BasicIdentityProvider::new())
-            .mls_rules(rules)
-            .signing_identity(signing, sk, suite)
-            .build()
-    };
-    let alice = build(rules.clone());
-    let bob = build(rules);
-    let bob_kp = bob
-        .generate_key_package_message(ExtensionList::new(), ExtensionList::new(), None)
-        .unwrap()
-        .to_bytes()
-        .unwrap();
-    let mut group = alice
-        .create_group(ExtensionList::new(), ExtensionList::new(), None)
-        .unwrap();
-    group
-        .commit_builder()
-        .add_member(MlsMessage::from_bytes(&bob_kp).unwrap())
-        .unwrap()
-        .build()
-        .unwrap();
-    group.apply_pending_commit().unwrap();
-    let out = group.commit_builder().build().unwrap();
-    out.commit_message.to_bytes().unwrap().len()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

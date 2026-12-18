@@ -55,8 +55,8 @@ the shipped Apple configuration.
 ```sh
 cd rust
 cargo build  --features awslc                                          # compile
-cargo test   --features awslc,benchmark_util                           # run tests
-cargo clippy --all-targets --features awslc,benchmark_util -- -D warnings   # lint
+cargo test   --features awslc                           # run tests
+cargo clippy --all-targets --features awslc -- -D warnings   # lint
 cargo fmt --all -- --check                                             # format check
 ```
 
@@ -95,7 +95,7 @@ one provider feature must be selected — there is no default:
 
 ```sh
 cd rust
-cargo test --features awslc,benchmark_util   # any platform
+cargo test --features awslc   # any platform
 cargo test -p two-mls-pq --features cryptokit
 ```
 

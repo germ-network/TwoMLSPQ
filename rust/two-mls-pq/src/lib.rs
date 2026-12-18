@@ -4,18 +4,13 @@ mod invitation;
 mod key_package_store;
 pub mod key_packages;
 mod providers;
-mod psk;
 pub mod session;
 mod suite;
 #[cfg(test)]
 #[macro_use]
 mod test_macros;
 #[cfg(test)]
-mod demo;
-#[cfg(test)]
 mod test_fixtures;
-#[cfg(test)]
-mod test_utils;
 
 pub use session::TwoMlsPqSession;
 
@@ -510,7 +505,13 @@ pub fn version() -> String {
 // binding/binary pair would mis-read the export buffer; no wire, archive, or
 // error-variant change. The mls-rs pin moves to the fork's integration head for the
 // pending-signer, own-proposal, and pending-placement exports this needs.
-const BINDING_CONTRACT_VERSION: u64 = 36;
+//
+// v37: the exported surface is the archive readers only — `version`, `binding_contract_version`,
+// `decode_combiner_key_package`, `TwoMlsPqSession::{restore, migration_export, send_group_id}`
+// and `TwoMlsPqInvitation::{restore, migration_export}` with the records they reach. Every
+// live session and invitation operation, the archive sink, the principal and the frame and
+// key-package helpers left the FFI. No wire, archive or error-variant change.
+const BINDING_CONTRACT_VERSION: u64 = 37;
 
 /// See `BINDING_CONTRACT_VERSION`. Exported so the Swift layer can verify the
 /// binding it was generated with matches the binary it loaded.
@@ -527,7 +528,7 @@ pub struct ClientId {
 
 /// The APQ epoch pair for the send group: the PQ side-band epoch and the classical
 /// (traditional) message epoch. Zeros until the corresponding group exists.
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone)]
 pub struct ApqEpochs {
     pub pq_epoch: u64,
     pub classical_epoch: u64,
@@ -548,7 +549,7 @@ pub struct CombinerGroupId {
 
 /// Transport rendezvous channel identifier.
 /// Derived per epoch via `exportSecret(label="rendezvous", context="TwoMLS", len=32)`.
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone)]
 pub struct RendezvousId {
     pub bytes: Vec<u8>,
 }
@@ -574,7 +575,7 @@ pub struct RendezvousId {
 /// stage an Upd into) and `proposal_hash` is the sha256 of the birth WELCOME instead,
 /// binding each pre-establishment app message to its establishment vector. The peer
 /// stages nothing from such frames (`DecryptResult.proposal` is absent).
-#[derive(Debug, uniffi::Record)]
+#[derive(Debug)]
 pub struct PrepareEncryptResult {
     pub proposal_message: Vec<u8>,
     pub proposal_hash: Vec<u8>,
@@ -588,7 +589,7 @@ pub struct PrepareEncryptResult {
 /// Returned by `encrypt`. `epochs` is the send group's APQ pair at send time —
 /// the PQ side-band epoch (0 while that half is deferred) and the classical
 /// message epoch the ciphertext was produced in.
-#[derive(Debug, uniffi::Record)]
+#[derive(Debug)]
 pub struct EncryptResult {
     pub cipher_text: Vec<u8>,
     pub sender: ClientId,
@@ -620,7 +621,7 @@ pub struct EncryptResult {
 /// `process_incoming_approved` after the host verifies the envelope. Wrappers
 /// MUST surface this as a distinct, unmissable outcome — not an optional a
 /// caller can ignore.
-#[derive(Debug, uniffi::Record)]
+#[derive(Debug)]
 pub struct DecryptResult {
     pub application_message: Option<MlsSenderMessage>,
     pub proposal: Option<QueuedRemoteProposal>,
@@ -640,7 +641,7 @@ pub struct DecryptResult {
 /// resuming IS the rejection (nothing was consumed; the peer re-staples, and
 /// each re-delivery pauses again until the host classifies the session
 /// terminally).
-#[derive(Debug, uniffi::Record)]
+#[derive(Debug)]
 pub struct PendingEstablishment {
     /// The opaque signed delegation blob, exactly as stapled by the acceptor.
     pub envelope: Vec<u8>,
@@ -650,7 +651,7 @@ pub struct PendingEstablishment {
 }
 
 /// Decrypted application message with its verified sender identity.
-#[derive(Debug, uniffi::Record)]
+#[derive(Debug)]
 pub struct MlsSenderMessage {
     pub app_message_data: Vec<u8>,
     pub sender_client_id: ClientId,
@@ -663,7 +664,7 @@ pub struct MlsSenderMessage {
 /// (equal to the sender's `PrepareEncryptResult.proposal_hash`); `context` is
 /// the SHA-256 of the receive group's group id, used for ordering against the
 /// app-level sequence number.
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone)]
 pub struct QueuedRemoteProposal {
     pub digest: Vec<u8>,
     pub sender: ClientId,
@@ -673,7 +674,7 @@ pub struct QueuedRemoteProposal {
 
 /// Result of processing a remote commit. `new_sender` is `None` in
 /// steady-state commits where only the recipient rotated.
-#[derive(Debug, uniffi::Record)]
+#[derive(Debug)]
 pub struct CommitResult {
     pub new_sender: Option<ClientId>,
     pub new_recipient: ClientId,
@@ -681,7 +682,7 @@ pub struct CommitResult {
 
 /// Credential state for one send direction. `Pending` means a rotation commit
 /// was sent but the opposing side has not yet committed their half.
-#[derive(Debug, Clone, uniffi::Enum)]
+#[derive(Debug, Clone)]
 pub enum PrincipalState {
     Sync { client_id: ClientId },
     Pending { old: ClientId, new: ClientId },
@@ -710,7 +711,7 @@ pub struct Archive {
 /// PQ-touching mutation and at birth. Each slot is upserted atomically and independently, and
 /// a `Core` is only ever consistent with the latest `Checkpoint` (the PQ trees never change
 /// between checkpoints), so restore needs no cross-slot transaction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlobKind {
     Core,
     Checkpoint,
@@ -741,12 +742,11 @@ pub enum BlobKind {
 /// stored-private-key material. "Durably persisted seq N" means CONTIGUOUSLY up to N — persist
 /// blobs in `seq` order so a durable `Core` at seq N implies the earlier `Checkpoint` bearing the
 /// PQ keys is durable too.
-#[uniffi::export(with_foreign)]
 pub trait ArchiveSink: Send + Sync {
     fn persist(&self, seq: u64, kind: BlobKind, archive: Vec<u8>);
 }
 
-#[derive(Debug, uniffi::Record)]
+#[derive(Debug)]
 pub struct EpochRendezvous {
     pub epoch: u64,
     pub rendezvous_id: RendezvousId,
@@ -754,7 +754,7 @@ pub struct EpochRendezvous {
 
 /// Combiner group IDs and per-epoch rendezvous channels the transport should
 /// listen on. Returned by `should_listen_on`.
-#[derive(Debug, uniffi::Record)]
+#[derive(Debug)]
 pub struct ListenChannels {
     pub send_group: CombinerGroupId,
     pub rendezvous_by_epoch: Vec<EpochRendezvous>,
@@ -782,16 +782,13 @@ impl MlsCipherSuite {
     pub const ML_KEM_768: u16 = 0xFDEA;
 }
 
-#[uniffi::export]
 impl MlsCipherSuite {
     /// Construct from a raw IANA cipher suite value.
-    #[uniffi::constructor]
     pub fn new(value: u16) -> Arc<Self> {
         Arc::new(Self { value })
     }
 
     /// MLS_128_ML_KEM_768_AES128GCM_SHA256_Ed25519 (0xFDEA, FIPS 203)
-    #[uniffi::constructor]
     pub fn ml_kem_768() -> Arc<Self> {
         Arc::new(Self {
             value: Self::ML_KEM_768,
@@ -799,7 +796,6 @@ impl MlsCipherSuite {
     }
 
     /// MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519 (0x0001)
-    #[uniffi::constructor]
     pub fn x25519_aes128() -> Arc<Self> {
         Arc::new(Self {
             value: Self::DHKEM_X25519_AES128,
@@ -807,16 +803,10 @@ impl MlsCipherSuite {
     }
 
     /// MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519 (0x0003)
-    #[uniffi::constructor]
     pub fn x25519_chacha() -> Arc<Self> {
         Arc::new(Self {
             value: Self::DHKEM_X25519_CHACHA,
         })
-    }
-
-    /// The raw IANA-registered (or private-range) u16 value.
-    pub fn value(&self) -> u16 {
-        self.value
     }
 
     /// True if this suite is the post-quantum component of the declared Combiner pair
@@ -838,6 +828,14 @@ impl MlsCipherSuite {
     /// independently.
     pub fn is_combiner_classical(&self) -> bool {
         self.value == u16::from(crate::suite::TwoMlsSuite::CURRENT.pair().classical)
+    }
+}
+
+#[uniffi::export]
+impl MlsCipherSuite {
+    /// The raw IANA-registered (or private-range) u16 value.
+    pub fn value(&self) -> u16 {
+        self.value
     }
 }
 
@@ -1107,11 +1105,3 @@ impl From<apq::CombinerError> for TwoMlsPqError {
 }
 
 pub type Result<T> = std::result::Result<T, TwoMlsPqError>;
-
-#[cfg(test)]
-mod tests {
-    // The session-id derivation was removed in contract 32 — the session id is the
-    // initiator's random group id (see `TwoMlsPqSession::send_group_id` and the
-    // session-id tests in `session::tests`). Nothing pair-hash-shaped remains to unit-test
-    // here.
-}

@@ -599,10 +599,6 @@ mod pq_ops;
 use pq_ops::*;
 
 mod archive;
-// Tests poke the wire structs directly (`super::archive_wire::...`); the lib itself
-// only reaches them through `archive`'s own endpoints.
-#[cfg(test)]
-use archive::archive_wire;
 
 /// The APQ epoch pair for a combiner group: the PQ side-band epoch (0 while that
 /// half is deferred) and the classical message epoch. Single home for the
@@ -1513,7 +1509,6 @@ impl TwoMlsPqSession {
     }
 }
 
-#[uniffi::export]
 impl TwoMlsPqSession {
     /// Create a session as the initiating party targeting `their_key_package`.
     ///
@@ -1542,7 +1537,6 @@ impl TwoMlsPqSession {
     /// the bytes. An EMPTY binding is rejected as `AppBindingMismatch` (reserved — an
     /// accidentally empty digest must not mint a bound-to-nothing session; `None` is the
     /// unbound state, the AppBinding analogue of the empty-ClientId rule).
-    #[uniffi::constructor]
     pub fn initiate(
         client: Arc<TwoMlsPqPrincipal>,
         their_key_package: CombinerKeyPackage,
@@ -1656,7 +1650,6 @@ impl TwoMlsPqSession {
     /// `bootstrap_kp_commitment` is `H(initiator's PQ keyPackage)` from the SIGNED
     /// establishment payload — the A.3 bootstrap KP′ must hash to it before BSG-PQ is
     /// built around it (see `pq_bootstrap_respond`).
-    #[uniffi::constructor]
     pub fn accept(
         client: Arc<TwoMlsPqPrincipal>,
         welcome: Vec<u8>,
@@ -1871,7 +1864,6 @@ impl TwoMlsPqSession {
     }
 }
 
-#[uniffi::export]
 impl TwoMlsPqSession {
     /// Attach the persistence hook (see [`crate::ArchiveSink`]) this session pushes to after
     /// every state-advancing mutation, and immediately push a baseline `Checkpoint` at the
@@ -2153,7 +2145,10 @@ impl TwoMlsPqSession {
             },
         })
     }
+}
 
+#[uniffi::export]
+impl TwoMlsPqSession {
     /// This session's OWN send-group id — the classical half is present from
     /// creation, the PQ half empty until its deferred bootstrap (A.3). A per-endpoint
     /// value: each side's send group differs. The mirror of
@@ -2180,6 +2175,3 @@ impl TwoMlsPqSession {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

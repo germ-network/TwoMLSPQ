@@ -26,7 +26,6 @@ use crate::{ClientId, MlsCipherSuite, MlsGroupId, Result, TwoMlsPqError};
 ///
 /// Thin UniFFI wrapper around `apq::CombinerClient`; the MLS plumbing lives in the
 /// `apq` crate.
-#[derive(uniffi::Object)]
 pub struct TwoMlsPqPrincipal {
     inner: CombinerClient,
 }
@@ -82,11 +81,9 @@ impl TwoMlsPqPrincipal {
     }
 }
 
-#[uniffi::export]
 impl TwoMlsPqPrincipal {
     /// Create a TwoMlsPqPrincipal for the given ClientId, generating a fresh signing
     /// key internally. `client_id` is opaque identity bytes, independent of any key.
-    #[uniffi::constructor]
     pub fn new(client_id: Vec<u8>) -> Result<Arc<Self>> {
         let inner = CombinerClient::new(client_id, crate::providers::crypto_config())?;
         Ok(Arc::new(Self { inner }))
@@ -145,7 +142,7 @@ impl TwoMlsPqPrincipal {
 }
 
 /// Fields extracted from an MLS-encoded KeyPackage message.
-#[derive(Debug, uniffi::Record)]
+#[derive(Debug)]
 pub struct MlsKeyPackage {
     pub client_id: ClientId,
     pub cipher_suite: Arc<MlsCipherSuite>,
@@ -208,7 +205,7 @@ pub struct MigrationExport {
 
 /// Parsed identities from a `CombinerKeyPackage`.
 /// Both components must share the same `client_id`; mismatched identities are rejected.
-#[derive(Debug, uniffi::Record)]
+#[derive(Debug)]
 pub struct ParsedCombinerKeyPackage {
     pub client_id: ClientId,
     pub classical_suite: Arc<MlsCipherSuite>,
@@ -217,7 +214,6 @@ pub struct ParsedCombinerKeyPackage {
 
 /// Parse an MLS-encoded KeyPackage and extract its client identity and cipher suite.
 /// Use `is_combiner_pq` on the returned suite to decide which library should handle it.
-#[uniffi::export]
 pub fn parse_mls_key_package(bytes: Vec<u8>) -> Result<MlsKeyPackage> {
     let msg =
         mls_rs::MlsMessage::from_bytes(&bytes).map_err(|_| TwoMlsPqError::InvalidKeyPackage)?;
@@ -247,7 +243,6 @@ pub fn parse_mls_key_package(bytes: Vec<u8>) -> Result<MlsKeyPackage> {
 
 /// Parse and validate a combiner key package pair.
 /// Returns an error if the two components do not share the same client identity.
-#[uniffi::export]
 pub fn parse_combiner_key_package(kp: CombinerKeyPackage) -> Result<ParsedCombinerKeyPackage> {
     let classical = parse_mls_key_package(kp.classical)?;
     let pq = parse_mls_key_package(kp.pq)?;
@@ -298,7 +293,6 @@ mod kp_wire {
 /// `APQKeyPackage` TLS encoding inside Germ's version byte. The abstraction layer above
 /// carries the pair as a single `Data`; only TwoMLSPQ reads the halves back out (see
 /// [`decode_combiner_key_package`]).
-#[uniffi::export]
 pub fn encode_combiner_key_package(key_package: CombinerKeyPackage) -> Vec<u8> {
     use mls_rs::mls_rs_codec::MlsEncode;
     let wire = kp_wire::ApqKeyPackageWire {
@@ -347,7 +341,7 @@ fn take_bytes(rest: &mut &[u8]) -> Option<Vec<u8>> {
 /// The two components of an HPKE one-shot seal. Kept separate (like
 /// `TwoMlsPqInvitation::hpke_open`'s inputs) so the outer wire framing stays with the
 /// caller.
-#[derive(Debug, uniffi::Record)]
+#[derive(Debug)]
 pub struct HpkeSealed {
     pub kem_output: Vec<u8>,
     pub ciphertext: Vec<u8>,
@@ -400,7 +394,7 @@ pub const ESTABLISHMENT_VECTOR_TAG: u8 = 0x07;
 /// UNAUTHENTICATED channel (see `seal_initial_envelope`), and would need a fifth
 /// `InitialFrame` field — an FFI shape change. So the bare shape stays a routing/transport
 /// hint; the app path is unaffected, since it uses the self-sufficient `app_payload`.
-#[derive(Debug, uniffi::Record)]
+#[derive(Debug)]
 pub struct InitialFrame {
     pub app_payload: Option<Vec<u8>>,
     pub welcome: Option<Vec<u8>>,
@@ -413,7 +407,7 @@ pub struct InitialFrame {
 /// wire tag (contract 21); the inner authenticated leading tag of the HPKE plaintext selects
 /// the variant — the same channel-routes-then-inner-tag-dispatches pattern the whole tag
 /// space follows (see [`ESTABLISHMENT_VECTOR_TAG`]).
-#[derive(Debug, uniffi::Enum)]
+#[derive(Debug)]
 pub enum OpenedInitial {
     /// Leading tag `ESTABLISHMENT_VECTOR_TAG` (0x07): the establishment reply's four optional
     /// sections (see [`InitialFrame`]).
@@ -514,7 +508,6 @@ pub(crate) fn seal_initial_envelope(
 /// per-round, but the fresh HPKE outer makes every emitted blob distinct). Rejects
 /// truncation, trailing bytes, and an establishment vector carrying NOTHING (no `app_payload`
 /// and no `welcome`).
-#[uniffi::export]
 pub fn decode_initial_plaintext(plaintext: Vec<u8>) -> Result<OpenedInitial> {
     let (&tag, body) = plaintext.split_first().ok_or(TwoMlsPqError::Mls)?;
     match tag {
@@ -557,7 +550,6 @@ pub fn decode_initial_plaintext(plaintext: Vec<u8>) -> Result<OpenedInitial> {
 /// host driving the split path (`hpke_open` + `decode_initial_plaintext`) supplies the
 /// same bytes without hardcoding them — the `pq_frame_kind` convention; `open_initial`
 /// derives it internally.
-#[uniffi::export]
 pub fn envelope_framing_aad() -> Vec<u8> {
     crate::suite::framing_aad(crate::suite::TwoMlsSuite::CURRENT).to_vec()
 }
@@ -569,7 +561,6 @@ pub fn envelope_framing_aad() -> Vec<u8> {
 /// (the recipient's ClientId), matching `hpke_open`'s default. A §A.1 envelope seal passes
 /// [`envelope_framing_aad`] as `aad` (the crate's own seal paths do so via
 /// `seal_hpke_blob`); the parameter stays open for non-envelope uses.
-#[uniffi::export]
 pub fn hpke_seal_to_key_package(
     key_package: CombinerKeyPackage,
     plaintext: Vec<u8>,
@@ -771,52 +762,6 @@ impl TwoMlsPqInvitation {
         }))
     }
 
-    /// Attach the persistence hook (see [`crate::ArchiveSink`]) this invitation pushes to
-    /// after every state-advancing mutation, and immediately push a baseline `Checkpoint` at
-    /// the current `state_seq` so the sink starts from a complete snapshot. Call once, right
-    /// after construction and before use — mutations made before installing are not pushed (a
-    /// fresh invitation has none; a restored one re-baselines here). Installing does not
-    /// itself advance `state_seq`. The invitation is monolithic (no ML-KEM ratchet trees to
-    /// split off), so it only ever pushes `Checkpoint`.
-    pub fn install_sink(&self, sink: Arc<dyn crate::ArchiveSink>) -> Result<()> {
-        let mut inner = self.lock();
-        // Install exactly once (see `TwoMlsPqSession::install_sink`): a second call would
-        // silently orphan the first sink, so reject it.
-        if inner.sink.is_some() {
-            return Err(TwoMlsPqError::SinkAlreadyInstalled);
-        }
-        inner.sink = Some(Arc::clone(&sink));
-        let seq = inner.state_seq;
-        let bytes = inner.encode()?;
-        drop(inner);
-        sink.persist(seq, crate::BlobKind::Checkpoint, bytes);
-        Ok(())
-    }
-
-    /// The current per-invitation mutation counter (bumped once per successful `receive`),
-    /// which stamps each pushed blob and feeds the app's `depends_on_seq` transmit gate.
-    pub fn state_seq(&self) -> u64 {
-        self.lock().state_seq
-    }
-
-    /// The principal's ClientId.
-    pub fn client_id(&self) -> ClientId {
-        ClientId {
-            bytes: self.lock().invitation.client_id.clone(),
-        }
-    }
-
-    /// The published (public) combiner key package to hand to a remote initiator. Still
-    /// available after a single-use invitation is spent (the published key package is public);
-    /// only the private material is dropped on consume.
-    pub fn combiner_key_package(&self) -> CombinerKeyPackage {
-        let inner = self.lock();
-        CombinerKeyPackage {
-            classical: inner.invitation.classical_public.clone(),
-            pq: inner.invitation.pq_public.clone(),
-        }
-    }
-
     /// Export this invitation as the migration payload for the twomlspq-swift mint path
     /// (GER-2372 R2): everything `InvitationMigration.mintArchive` needs — the signing
     /// identity and both halves' key-package material, plus the persisted routing tables.
@@ -955,6 +900,54 @@ impl TwoMlsPqInvitation {
                 .collect(),
             consumed_remotes: inner.consumed.iter().cloned().collect(),
         })
+    }
+}
+
+impl TwoMlsPqInvitation {
+    /// Attach the persistence hook (see [`crate::ArchiveSink`]) this invitation pushes to
+    /// after every state-advancing mutation, and immediately push a baseline `Checkpoint` at
+    /// the current `state_seq` so the sink starts from a complete snapshot. Call once, right
+    /// after construction and before use — mutations made before installing are not pushed (a
+    /// fresh invitation has none; a restored one re-baselines here). Installing does not
+    /// itself advance `state_seq`. The invitation is monolithic (no ML-KEM ratchet trees to
+    /// split off), so it only ever pushes `Checkpoint`.
+    pub fn install_sink(&self, sink: Arc<dyn crate::ArchiveSink>) -> Result<()> {
+        let mut inner = self.lock();
+        // Install exactly once (see `TwoMlsPqSession::install_sink`): a second call would
+        // silently orphan the first sink, so reject it.
+        if inner.sink.is_some() {
+            return Err(TwoMlsPqError::SinkAlreadyInstalled);
+        }
+        inner.sink = Some(Arc::clone(&sink));
+        let seq = inner.state_seq;
+        let bytes = inner.encode()?;
+        drop(inner);
+        sink.persist(seq, crate::BlobKind::Checkpoint, bytes);
+        Ok(())
+    }
+
+    /// The current per-invitation mutation counter (bumped once per successful `receive`),
+    /// which stamps each pushed blob and feeds the app's `depends_on_seq` transmit gate.
+    pub fn state_seq(&self) -> u64 {
+        self.lock().state_seq
+    }
+
+    /// The principal's ClientId.
+    pub fn client_id(&self) -> ClientId {
+        ClientId {
+            bytes: self.lock().invitation.client_id.clone(),
+        }
+    }
+
+    /// The published (public) combiner key package to hand to a remote initiator. Still
+    /// available after a single-use invitation is spent (the published key package is public);
+    /// only the private material is dropped on consume.
+    pub fn combiner_key_package(&self) -> CombinerKeyPackage {
+        let inner = self.lock();
+        CombinerKeyPackage {
+            classical: inner.invitation.classical_public.clone(),
+            pq: inner.invitation.pq_public.clone(),
+        }
     }
 
     /// Receive a remote initiator's APQWelcome and establish the session using this
@@ -1297,55 +1290,9 @@ impl TwoMlsPqInvitation {
     }
 }
 
-/// Harness-only openers that flatten [`OpenedInitial`] to the variant a fixture expects, so
-/// the crate's establishment tests and benches read the same whether or not Part 3's
-/// inner-tag dispatch is in play. A wrong variant maps to `Err(Mls)` so the call site's
-/// `assert_ok!`/`unwrap` surfaces it (the crate denies explicit `panic!`). Shared across
-/// `test_utils`, the `key_packages`/`session` tests, and — via the `benchmark_util`
-/// feature — `benches/common.rs`, so there is exactly ONE copy of this dispatch. NOT part
-/// of the FFI surface.
-#[cfg(any(test, feature = "benchmark_util"))]
-impl TwoMlsPqInvitation {
-    /// Open a §A.1 blob and require the establishment variant, returning its `InitialFrame`.
-    pub fn open_establishment(&self, blob: Vec<u8>) -> Result<InitialFrame> {
-        match self.open_initial(blob)? {
-            OpenedInitial::Establishment { frame } => Ok(frame),
-            OpenedInitial::BootstrapKp { .. } => Err(TwoMlsPqError::Mls),
-        }
-    }
-
-    /// Open a §A.1 blob and require the parallel bootstrap-KP variant, returning the verbatim
-    /// `[0x13][KP′]` frame.
-    pub fn open_bootstrap_kp(&self, blob: Vec<u8>) -> Result<Vec<u8>> {
-        match self.open_initial(blob)? {
-            OpenedInitial::BootstrapKp { frame } => Ok(frame),
-            OpenedInitial::Establishment { .. } => Err(TwoMlsPqError::Mls),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use mls_rs::{CipherSuiteProvider, CryptoProvider};
-
-    use super::TwoMlsPqPrincipal;
-    use crate::{assert_err, assert_ok, assert_some, MlsCipherSuite};
-
-    /// A fresh, unique ClientId for tests (opaque random bytes, not a signing key).
-    fn test_client_id() -> Vec<u8> {
-        let crypto = crate::providers::classical();
-        let cs = assert_some!(crypto.cipher_suite_provider(mls_rs::CipherSuite::CURVE25519_CHACHA));
-        let (secret, _) = assert_ok!(cs.signature_key_generate());
-        secret.as_bytes().to_vec()
-    }
-
-    #[test]
-    fn test_client_id_is_the_provided_bytes() {
-        let id = test_client_id();
-        let client = assert_ok!(TwoMlsPqPrincipal::new(id.clone()));
-        // The ClientId is exactly the bytes provided — no longer derived from a key.
-        assert_eq!(client.client_id().bytes, id);
-    }
+    use crate::{assert_err, assert_ok};
 
     // Migration happy path requires the CryptoKit 96-byte ML-KEM representation;
     // an awslc build uses 2400-byte decapsulation keys that trip migration_export
@@ -1353,6 +1300,7 @@ mod tests {
     #[cfg(feature = "cryptokit")]
     #[test]
     fn test_migration_export_carries_identity_and_bare_key_packages() {
+        use crate::assert_some;
         let invitation = assert_ok!(super::TwoMlsPqInvitation::restore(
             crate::test_fixtures::invitation("v0.21.0", "anchor")
         ));
@@ -1417,429 +1365,6 @@ mod tests {
     }
 
     #[test]
-    fn test_generate_key_package_classical_succeeds() {
-        let client = assert_ok!(TwoMlsPqPrincipal::new(test_client_id()));
-        let bytes = assert_ok!(client.generate_key_package(MlsCipherSuite::x25519_chacha()));
-        assert!(!bytes.is_empty());
-    }
-
-    #[test]
-    fn test_generate_key_package_ml_kem_768_succeeds() {
-        let client = assert_ok!(TwoMlsPqPrincipal::new(test_client_id()));
-        let bytes = assert_ok!(client.generate_key_package(MlsCipherSuite::ml_kem_768()));
-        assert!(!bytes.is_empty());
-    }
-
-    #[test]
-    fn test_parse_mls_key_package_returns_correct_client_id_and_suite() {
-        let client = assert_ok!(TwoMlsPqPrincipal::new(test_client_id()));
-        let bytes = assert_ok!(client.generate_key_package(MlsCipherSuite::x25519_chacha()));
-        let parsed = assert_ok!(super::parse_mls_key_package(bytes));
-        assert_eq!(parsed.client_id, client.client_id());
-        assert_eq!(
-            parsed.cipher_suite.value(),
-            MlsCipherSuite::DHKEM_X25519_CHACHA
-        );
-    }
-
-    #[test]
-    fn test_parse_mls_key_package_ml_kem_768_suite_value() {
-        assert_eq!(
-            MlsCipherSuite::ml_kem_768().value(),
-            MlsCipherSuite::ML_KEM_768
-        );
-        assert_eq!(MlsCipherSuite::ML_KEM_768, 0xFDEA);
-    }
-
-    #[test]
-    fn test_parse_mls_key_package_unknown_suite_returns_unknown_variant() {
-        assert!(super::parse_mls_key_package(vec![0xAB, 0xCD, 0xEF]).is_err());
-    }
-
-    #[test]
-    fn test_generate_combiner_key_package_produces_matching_client_ids() {
-        let client = assert_ok!(TwoMlsPqPrincipal::new(test_client_id()));
-        let ckp = assert_ok!(client.generate_combiner_key_package());
-        let parsed = assert_ok!(super::parse_combiner_key_package(ckp));
-        assert_eq!(parsed.client_id, client.client_id());
-    }
-
-    #[test]
-    fn test_parse_combiner_key_package_returns_correct_suites() {
-        let client = assert_ok!(TwoMlsPqPrincipal::new(test_client_id()));
-        let ckp = assert_ok!(client.generate_combiner_key_package());
-        let parsed = assert_ok!(super::parse_combiner_key_package(ckp));
-        assert_eq!(
-            parsed.classical_suite.value(),
-            MlsCipherSuite::DHKEM_X25519_CHACHA
-        );
-        assert_eq!(parsed.pq_suite.value(), MlsCipherSuite::ML_KEM_768);
-    }
-
-    #[test]
-    fn test_parse_combiner_key_package_mismatched_identities_returns_error() {
-        let client_a = assert_ok!(TwoMlsPqPrincipal::new(test_client_id()));
-        let client_b = assert_ok!(TwoMlsPqPrincipal::new(test_client_id()));
-        let classical = assert_ok!(client_a.generate_key_package(MlsCipherSuite::x25519_chacha()));
-        let pq = assert_ok!(client_b.generate_key_package(MlsCipherSuite::x25519_chacha()));
-        assert_err!(
-            super::parse_combiner_key_package(crate::key_packages::CombinerKeyPackage {
-                classical,
-                pq,
-            }),
-            crate::TwoMlsPqError::InvalidKeyPackage
-        );
-    }
-
-    #[test]
-    fn test_invitation_receive_establishes_session() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-
-        // Bob publishes an invitation instead of retaining key-package state on the client.
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        // Bob accepts through the invitation (no live client that generated the KP).
-        let bob_session = assert_ok!(bob_inv.receive(
-            welcome_a,
-            alice_kp,
-            commitment_of(&alice_session),
-            b"token".to_vec(),
-            None,
-            None,
-            None
-        ));
-        let welcome_b = assert_some!(bob_session.pending_outbound());
-        assert_ok!(alice_session.process_incoming(welcome_b));
-
-        assert!(alice_session.is_established());
-        assert!(bob_session.is_established());
-    }
-
-    #[test]
-    fn test_invitation_receive_rejects_duplicate_remote() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        // First receive consumes Alice's identity.
-        assert_ok!(bob_inv.receive(
-            welcome_a.clone(),
-            alice_kp.clone(),
-            commitment_of(&alice_session),
-            b"token".to_vec(),
-            None,
-            None,
-            None
-        ));
-        // A second welcome from the same remote is rejected as a replay.
-        assert_err!(
-            bob_inv.receive(
-                welcome_a,
-                alice_kp,
-                commitment_of(&alice_session),
-                b"token".to_vec(),
-                None,
-                None,
-                None
-            ),
-            crate::TwoMlsPqError::DuplicateWelcome
-        );
-    }
-
-    #[test]
-    fn test_invitation_processed_welcome_ledger_resolves_redelivery() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        // Fresh welcome: no ledger entry yet.
-        assert!(bob_inv
-            .processed_welcome_group_id(welcome_a.clone())
-            .is_none());
-
-        let bob_session = assert_ok!(bob_inv.receive(
-            welcome_a.clone(),
-            alice_kp.clone(),
-            commitment_of(&alice_session),
-            b"token".to_vec(),
-            None,
-            None,
-            None
-        ));
-
-        // A re-delivered welcome resolves — content-keyed, no host token convention —
-        // to the spawned session's receive group…
-        let gid = assert_some!(bob_inv.processed_welcome_group_id(welcome_a.clone()));
-        assert_eq!(
-            gid.bytes,
-            assert_some!(bob_session.receive_group_id()).classical.bytes
-        );
-        // …and `receive` itself rejects it up front, before claiming or reserving
-        // anything.
-        assert_err!(
-            bob_inv.receive(
-                welcome_a.clone(),
-                alice_kp,
-                commitment_of(&alice_session),
-                b"token2".to_vec(),
-                None,
-                None,
-                None
-            ),
-            crate::TwoMlsPqError::DuplicateWelcome
-        );
-
-        // The ledger survives the archive round-trip.
-        let restored = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob_inv.archive()
-        )));
-        assert_some!(restored.processed_welcome_group_id(welcome_a));
-    }
-
-    #[test]
-    fn test_invitation_hpke_open_round_trips() {
-        use crate::test_utils::make_client;
-
-        let bob = make_client();
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-
-        // Seal with an explicit info equal to the recipient's ClientId; opening with
-        // `info = None` must agree (the default is the ClientId on both ends).
-        let plaintext = b"routing-header".to_vec();
-        let sealed = assert_ok!(super::hpke_seal_to_key_package(
-            bob_inv.combiner_key_package(),
-            plaintext.clone(),
-            Some(bob_inv.client_id().bytes),
-            None,
-        ));
-
-        let opened =
-            assert_ok!(bob_inv.hpke_open(sealed.kem_output, sealed.ciphertext, None, None));
-        assert_eq!(opened, plaintext);
-    }
-
-    #[test]
-    fn test_hpke_seal_to_key_package_opens_via_invitation() {
-        use crate::test_utils::make_client;
-
-        let bob = make_client();
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-
-        // Sender side: seal to the published key package with the default info
-        // (the recipient's ClientId, read from the credential).
-        let sealed = assert_ok!(super::hpke_seal_to_key_package(
-            bob_inv.combiner_key_package(),
-            b"routing-header".to_vec(),
-            None,
-            None,
-        ));
-
-        // Recipient side: the invitation opens it with its captured init key.
-        let opened =
-            assert_ok!(bob_inv.hpke_open(sealed.kem_output, sealed.ciphertext, None, None));
-        assert_eq!(opened, b"routing-header".to_vec());
-    }
-
-    /// The exported §A.1 AAD is exactly the documented bytes: the framing version, then
-    /// the DECLARED SUITE's wire encoding (`TwoMlsSuite::CURRENT.to_wire()` — the
-    /// production authority, not a parallel constant). A host on the split `hpke_open`
-    /// path derives its aad from this export, so the bytes are the contract; the layout
-    /// itself is pinned by `suite::tests::framing_aad_is_version_then_pair`.
-    #[test]
-    fn test_envelope_framing_aad_is_version_then_suite_pair() {
-        use crate::suite::{TwoMlsSuite, ENVELOPE_FRAMING_VERSION};
-        let aad = super::envelope_framing_aad();
-        let mut expected = vec![ENVELOPE_FRAMING_VERSION];
-        expected.extend_from_slice(&TwoMlsSuite::CURRENT.to_wire());
-        assert_eq!(aad, expected);
-        assert_eq!(aad[0], 1, "contract 22 pins framing version 1");
-    }
-
-    /// The §A.1 envelope HPKE binds the declared suite via untransmitted AAD (contract
-    /// 22): the split-open path succeeds only under `envelope_framing_aad()` — a v21-style
-    /// `aad = None` open and a tampered-suite aad both fail the AEAD tag as
-    /// `DecryptionFailed` (deliberately opaque: an incompatible peer build is
-    /// indistinguishable from garbage by construction), while `open_initial` derives the
-    /// aad internally and still round-trips.
-    #[test]
-    fn test_open_initial_binds_envelope_framing_aad() {
-        use crate::test_utils::make_client;
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let alice_session = assert_ok!(crate::session::TwoMlsPqSession::initiate(
-            Arc::clone(&alice),
-            bob_inv.combiner_key_package(),
-            None
-        ));
-        let blob = assert_some!(alice_session.pending_outbound());
-
-        // Split the raw blob `[u32-LE kem_len][kem_output][ciphertext]` for the host path,
-        // through the same cursor production `open_initial` parses with.
-        let mut rest = blob.as_slice();
-        let kem_output = assert_some!(super::take_bytes(&mut rest));
-        let ciphertext = rest.to_vec();
-
-        // A v21-style open (no aad) fails the tag: the compat cut is cryptographic, not
-        // a blob-shape change.
-        assert_err!(
-            bob_inv.hpke_open(kem_output.clone(), ciphertext.clone(), None, None),
-            crate::TwoMlsPqError::DecryptionFailed
-        );
-
-        // A tampered aad (wrong suite byte / wrong version) fails identically.
-        let mut wrong_suite = super::envelope_framing_aad();
-        *wrong_suite.last_mut().unwrap() ^= 0x01;
-        assert_err!(
-            bob_inv.hpke_open(
-                kem_output.clone(),
-                ciphertext.clone(),
-                None,
-                Some(wrong_suite)
-            ),
-            crate::TwoMlsPqError::DecryptionFailed
-        );
-
-        // The correct derived aad opens, and the plaintext dispatches as the
-        // establishment vector — the split-open host path end to end.
-        let plaintext = assert_ok!(bob_inv.hpke_open(
-            kem_output,
-            ciphertext,
-            None,
-            Some(super::envelope_framing_aad())
-        ));
-        assert!(matches!(
-            assert_ok!(super::decode_initial_plaintext(plaintext)),
-            super::OpenedInitial::Establishment { .. }
-        ));
-
-        // `open_initial` derives the same aad internally (state-free re-open).
-        assert!(matches!(
-            assert_ok!(bob_inv.open_initial(blob)),
-            super::OpenedInitial::Establishment { .. }
-        ));
-    }
-
-    /// The other direction of the contract-22 compat cut: a blob sealed WITHOUT the
-    /// envelope-framing aad (a v21 build's seal) fails `open_initial`'s tag check — the
-    /// suite binding is load-bearing on every §A.1 open, not advisory.
-    #[test]
-    fn test_open_initial_rejects_aad_none_seal() {
-        use crate::test_utils::make_client;
-
-        let bob = make_client();
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-
-        // Seal a well-formed establishment-shaped plaintext the v21 way (aad = None),
-        // framed by the production framer so only the missing aad differs.
-        let sealed = assert_ok!(super::hpke_seal_to_key_package(
-            bob_inv.combiner_key_package(),
-            vec![super::ESTABLISHMENT_VECTOR_TAG],
-            None,
-            None,
-        ));
-        let blob = assert_ok!(super::frame_hpke_blob(&sealed));
-
-        assert_err!(
-            bob_inv.open_initial(blob),
-            crate::TwoMlsPqError::DecryptionFailed
-        );
-    }
-
-    #[test]
-    fn test_invitation_archive_persists_consumed_set() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        // Consume Alice on the live invitation.
-        assert_ok!(bob_inv.receive(
-            welcome_a.clone(),
-            alice_kp.clone(),
-            commitment_of(&alice_session),
-            b"token".to_vec(),
-            None,
-            None,
-            None
-        ));
-
-        // Archive + restore; the consumed set must survive so the replay is still rejected.
-        let restored = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob_inv.archive()
-        )));
-        assert_err!(
-            restored.receive(
-                welcome_a,
-                alice_kp,
-                commitment_of(&alice_session),
-                b"token".to_vec(),
-                None,
-                None,
-                None
-            ),
-            crate::TwoMlsPqError::DuplicateWelcome
-        );
-    }
-
-    #[test]
     fn test_invitation_new_rejects_malformed_archive() {
         let archive = crate::test_fixtures::invitation("v0.21.0", "anchor");
         assert_ok!(super::TwoMlsPqInvitation::restore(archive.clone()));
@@ -1858,234 +1383,6 @@ mod tests {
             super::TwoMlsPqInvitation::restore(trailing),
             crate::TwoMlsPqError::ArchiveInvalid
         );
-    }
-
-    /// Increment C — replay routing. A successful `receive` enters the spawn in the
-    /// forward table under the caller's opaque token: the same token resolves to the
-    /// spawned session's receive group, the session acknowledges the replay via
-    /// `forwarded`, and a mis-routed token is refused.
-    #[test]
-    fn test_forward_table_routes_replayed_spawn_token() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        // Fresh frame: nothing to forward to yet.
-        let token = b"spawn-token".to_vec();
-        assert!(bob_inv.forward_group_id(token.clone()).is_none());
-
-        let bob_session = assert_ok!(bob_inv.receive(
-            welcome_a,
-            alice_kp,
-            commitment_of(&alice_session),
-            token.clone(),
-            None,
-            None,
-            None
-        ));
-
-        // The replayed token now names the spawned session's receive group…
-        let gid = assert_some!(bob_inv.forward_group_id(token.clone()));
-        let recv = assert_some!(bob_session.receive_group_id());
-        assert_eq!(gid.bytes, recv.classical.bytes);
-        // …a different token still routes nowhere…
-        assert!(bob_inv.forward_group_id(b"other".to_vec()).is_none());
-
-        // …and the session acknowledges the replay: nothing new inside (the PQ
-        // initiator cannot staple pre-establishment), a mis-route is refused.
-        assert!(assert_ok!(bob_session.forwarded(token)).is_none());
-        assert_err!(
-            bob_session.forwarded(b"other".to_vec()),
-            crate::TwoMlsPqError::DecryptionFailed
-        );
-    }
-
-    /// The forward table survives archive/restore alongside the consumed set.
-    #[test]
-    fn test_invitation_archive_persists_forward_table() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        let token = b"spawn-token".to_vec();
-        let bob_session = assert_ok!(bob_inv.receive(
-            welcome_a,
-            alice_kp,
-            commitment_of(&alice_session),
-            token.clone(),
-            None,
-            None,
-            None
-        ));
-        let recv = assert_some!(bob_session.receive_group_id());
-
-        let restored = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob_inv.archive()
-        )));
-        let gid = assert_some!(restored.forward_group_id(token));
-        assert_eq!(gid.bytes, recv.classical.bytes);
-        assert!(restored.forward_group_id(b"other".to_vec()).is_none());
-    }
-
-    #[test]
-    fn test_invitation_bootstrap_kp_routing_resolves_and_survives_restore() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-        // Read the commitment BEFORE emitting the envelope — the emit consumes the
-        // pre-committed KP and quiets the accessor.
-        let commitment = commitment_of(&alice_session);
-
-        // The KP′ frame Alice would ship in parallel: her pre-committed bootstrap envelope,
-        // opened by Bob's invitation to the verbatim `[0x13][KP′]`.
-        let kp_frame = assert_ok!(
-            bob_inv.open_bootstrap_kp(assert_ok!(alice_session.pq_bootstrap_envelope()))
-        );
-
-        // Before `receive`, no session pinned this KP′ — nothing to route to.
-        assert!(bob_inv.bootstrap_kp_group_id(kp_frame.clone()).is_none());
-
-        let bob_session = assert_ok!(bob_inv.receive(
-            welcome_a,
-            alice_kp,
-            commitment,
-            b"token".to_vec(),
-            None,
-            None,
-            None
-        ));
-        let recv = assert_some!(bob_session.receive_group_id());
-
-        // Now the KP′ self-routes to the spawned session's receive group.
-        let gid = assert_some!(bob_inv.bootstrap_kp_group_id(kp_frame.clone()));
-        assert_eq!(gid.bytes, recv.classical.bytes);
-
-        // The routed frame is ACCEPTED by that session — the table key is `H(KP′)`, so a
-        // resolved frame always passes `pq_bootstrap_respond`'s own commitment check.
-        assert_ok!(bob_session.pq_bootstrap_respond(kp_frame.clone()));
-        // And the table is not pruned on completion: the same KP′ still resolves (the
-        // duplicate is a benign no-op at the session, not a routing miss).
-        assert_some!(bob_inv.bootstrap_kp_group_id(kp_frame.clone()));
-        assert_err!(
-            bob_session.pq_bootstrap_respond(kp_frame.clone()),
-            crate::TwoMlsPqError::DuplicateSideBand
-        );
-
-        // A KP′ nobody pinned, and a non-0x13 frame, both resolve to nothing.
-        let mut unknown = vec![crate::session::frames::PQ_BOOTSTRAP_KP_TAG];
-        unknown.extend_from_slice(&[0u8; 64]);
-        assert!(bob_inv.bootstrap_kp_group_id(unknown).is_none());
-        assert!(bob_inv
-            .bootstrap_kp_group_id(vec![0x01, 0x02, 0x03])
-            .is_none());
-        assert!(bob_inv.bootstrap_kp_group_id(Vec::new()).is_none());
-
-        // The routing table survives the archive round-trip.
-        let restored = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob_inv.archive()
-        )));
-        let gid = assert_some!(restored.bootstrap_kp_group_id(kp_frame));
-        assert_eq!(gid.bytes, recv.classical.bytes);
-    }
-
-    #[test]
-    fn test_invitation_bootstrap_kp_routing_disambiguates_two_sessions() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let bob = make_client();
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true) // reusable: one invitation, many sessions
-        )));
-
-        // Two independent initiators reply to the SAME reusable invitation.
-        let mut expected = Vec::new(); // (kp_frame, spawned classical group id)
-        for i in 0..2u8 {
-            let alice = make_client();
-            let alice_kp = make_classical_kp(&alice);
-            let bob_kp = bob_inv.combiner_key_package();
-            let alice_session =
-                assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-            let welcome = assert_some!(alice_session.initial_welcome());
-            let commitment = commitment_of(&alice_session); // read BEFORE the envelope consumes the KP
-            let kp_frame = assert_ok!(
-                bob_inv.open_bootstrap_kp(assert_ok!(alice_session.pq_bootstrap_envelope()))
-            );
-            let bob_session = assert_ok!(bob_inv.receive(
-                welcome,
-                alice_kp,
-                commitment,
-                vec![b'a' + i], // distinct spawn token per pairing
-                None,
-                None,
-                None
-            ));
-            let recv = assert_some!(bob_session.receive_group_id());
-            expected.push((kp_frame, recv.classical.bytes));
-        }
-
-        // Each KP′ resolves to ITS OWN session, never the other — the whole point of the table.
-        let (frame0, gid0) = &expected[0];
-        let (frame1, gid1) = &expected[1];
-        assert_ne!(gid0, gid1);
-        assert_eq!(
-            &assert_some!(bob_inv.bootstrap_kp_group_id(frame0.clone())).bytes,
-            gid0
-        );
-        assert_eq!(
-            &assert_some!(bob_inv.bootstrap_kp_group_id(frame1.clone())).bytes,
-            gid1
-        );
-    }
-
-    #[test]
-    fn test_combiner_key_package_codec_round_trips() {
-        use crate::test_utils::{make_client, make_combiner_kp};
-
-        let client = make_client();
-        let kp = make_combiner_kp(&client);
-
-        let encoded = super::encode_combiner_key_package(kp.clone());
-        let decoded = assert_ok!(super::decode_combiner_key_package(encoded));
-        assert_eq!(decoded.classical, kp.classical);
-        assert_eq!(decoded.pq, kp.pq);
     }
 
     #[test]
@@ -2144,831 +1441,5 @@ mod tests {
             super::decode_combiner_key_package(v1),
             crate::TwoMlsPqError::InvalidKeyPackage
         );
-    }
-
-    #[test]
-    fn test_invitation_receive_rollback_allows_retry() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        // A failed establishment must NOT consume the remote — the reservation is rolled
-        // back, so a valid retry from the same remote still succeeds.
-        assert!(bob_inv
-            .receive(
-                b"not-a-welcome".to_vec(),
-                alice_kp.clone(),
-                commitment_of(&alice_session),
-                b"bad".to_vec(),
-                None,
-                None,
-                None
-            )
-            .is_err());
-        // …and the failed spawn must not enter the forward table either.
-        assert!(bob_inv.forward_group_id(b"bad".to_vec()).is_none());
-        assert_ok!(bob_inv.receive(
-            welcome_a,
-            alice_kp,
-            commitment_of(&alice_session),
-            b"token".to_vec(),
-            None,
-            None,
-            None
-        ));
-    }
-
-    /// A single-use (not last-resort) invitation accepts exactly one welcome; afterwards its
-    /// key package is spent — a fresh remote is refused with `InvitationSpent`, proving the
-    /// limit is on the key package itself, not merely a per-remote replay guard.
-    #[test]
-    fn test_invitation_single_use_consumes_key_package() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let carol = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-        let carol_kp = make_classical_kp(&carol);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(false)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(
-            Arc::clone(&alice),
-            bob_kp.clone(),
-            None
-        ));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-        assert_ok!(bob_inv.receive(
-            welcome_a,
-            alice_kp,
-            commitment_of(&alice_session),
-            b"token-a".to_vec(),
-            None,
-            None,
-            None
-        ));
-
-        let carol_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&carol), bob_kp, None));
-        let welcome_c = assert_some!(carol_session.initial_welcome());
-        assert_err!(
-            bob_inv.receive(
-                welcome_c,
-                carol_kp,
-                commitment_of(&carol_session),
-                b"token-c".to_vec(),
-                None,
-                None,
-                None
-            ),
-            crate::TwoMlsPqError::InvitationSpent
-        );
-    }
-
-    /// A single-use invitation's spent state (its key package dropped from the archive)
-    /// survives archive/restore: the restored invitation still refuses to accept and can no
-    /// longer HPKE-open, because the private material is gone.
-    #[test]
-    fn test_invitation_single_use_archive_drops_key_package() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let carol = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-        let carol_kp = make_classical_kp(&carol);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(false)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(
-            Arc::clone(&alice),
-            bob_kp.clone(),
-            None
-        ));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-        assert_ok!(bob_inv.receive(
-            welcome_a,
-            alice_kp,
-            commitment_of(&alice_session),
-            b"token-a".to_vec(),
-            None,
-            None,
-            None
-        ));
-
-        let restored = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob_inv.archive()
-        )));
-        let carol_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&carol), bob_kp, None));
-        let welcome_c = assert_some!(carol_session.initial_welcome());
-        assert_err!(
-            restored.receive(
-                welcome_c,
-                carol_kp,
-                commitment_of(&carol_session),
-                b"token-c".to_vec(),
-                None,
-                None,
-                None
-            ),
-            crate::TwoMlsPqError::InvitationSpent
-        );
-        assert_err!(
-            restored.hpke_open(vec![0u8; 32], vec![0u8; 16], None, None),
-            crate::TwoMlsPqError::InvitationSpent
-        );
-    }
-
-    /// A failed accept on a single-use invitation must put the claimed key package back, so a
-    /// subsequent valid welcome still establishes (the claim is rolled back like the remote
-    /// reservation). If restoration were broken the retry would fail `InvitationSpent`.
-    #[test]
-    fn test_invitation_single_use_rollback_restores_key_package() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(false)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        assert!(bob_inv
-            .receive(
-                b"not-a-welcome".to_vec(),
-                alice_kp.clone(),
-                commitment_of(&alice_session),
-                b"bad".to_vec(),
-                None,
-                None,
-                None
-            )
-            .is_err());
-        // The key package was restored, so a valid welcome still establishes.
-        assert_ok!(bob_inv.receive(
-            welcome_a,
-            alice_kp,
-            commitment_of(&alice_session),
-            b"token".to_vec(),
-            None,
-            None,
-            None
-        ));
-    }
-
-    /// The defining last-resort behavior: the same published key package accepts welcomes from
-    /// two *distinct* remotes (the material is retained across joins, bounded only by the
-    /// per-remote guard).
-    #[test]
-    fn test_last_resort_invitation_reuses_across_distinct_remotes() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let carol = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-        let carol_kp = make_classical_kp(&carol);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(
-            Arc::clone(&alice),
-            bob_kp.clone(),
-            None
-        ));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-        assert_ok!(bob_inv.receive(
-            welcome_a,
-            alice_kp,
-            commitment_of(&alice_session),
-            b"token-a".to_vec(),
-            None,
-            None,
-            None
-        ));
-
-        let carol_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&carol), bob_kp, None));
-        let welcome_c = assert_some!(carol_session.initial_welcome());
-        assert_ok!(bob_inv.receive(
-            welcome_c,
-            carol_kp,
-            commitment_of(&carol_session),
-            b"token-c".to_vec(),
-            None,
-            None,
-            None
-        ));
-    }
-
-    /// The key-package store is only a serving interface: once the acceptor's join has
-    /// consumed the invitation key package, nothing of the invitation may remain in the
-    /// session client (and thus its archive). Exercised for a last-resort invitation, the
-    /// case that previously retained — and leaked — the shared key package.
-    #[test]
-    fn test_accept_leaves_no_key_package_in_acceptor_session() {
-        use crate::invitation::generate_combiner_invitation;
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-
-        let inv = assert_ok!(generate_combiner_invitation(bob.combiner(), true));
-        let bob_kp = super::CombinerKeyPackage {
-            classical: inv.classical_public.clone(),
-            pq: inv.pq_public.clone(),
-        };
-
-        // Rebuild the acceptor client and keep handles on its (Arc-shared) serving stores.
-        let bob_client = assert_ok!(super::TwoMlsPqPrincipal::from_combiner_invitation(&inv));
-        let classical_store = bob_client.combiner().classical_kp_store().clone();
-        let pq_store = bob_client.combiner().pq_kp_store().clone();
-        assert!(
-            !classical_store.all_entries().is_empty() && !pq_store.all_entries().is_empty(),
-            "the serving store must hold the invitation key package before the join"
-        );
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        let _bob_session = assert_ok!(TwoMlsPqSession::accept(
-            bob_client,
-            welcome_a,
-            alice_kp,
-            commitment_of(&alice_session),
-            None
-        ));
-
-        // After the join the acceptor retains nothing — nothing migrates into the session archive.
-        assert!(
-            classical_store.all_entries().is_empty(),
-            "acceptor retains no classical key package after accept"
-        );
-        assert!(
-            pq_store.all_entries().is_empty(),
-            "acceptor retains no PQ key package after accept"
-        );
-    }
-
-    #[test]
-    fn test_invitation_rejects_wrong_suite() {
-        use crate::test_utils::make_client;
-
-        let bob = make_client();
-        let mut archive = assert_ok!(bob.generate_invitation(true));
-        // Layout: [state_seq u64 BE (8 bytes)][varint len][version][classical u16 BE][pq u16 BE]…
-        // `state_seq` is a fixed 8-byte big-endian prefix (0 for a fresh invitation); the framed
-        // invitation byte_vec follows it. The MLS varint's top two bits give the length width.
-        // Flip a byte of the classical suite so the archived pair no longer equals this build's
-        // pinned suite (mimicking an archive from another build/suite).
-        const STATE_SEQ_LEN: usize = 8;
-        let header = match archive[STATE_SEQ_LEN] >> 6 {
-            0 => 1,
-            1 => 2,
-            _ => 4,
-        };
-        archive[STATE_SEQ_LEN + header + 1] ^= 1;
-        assert_err!(
-            super::TwoMlsPqInvitation::restore(archive),
-            crate::TwoMlsPqError::ArchiveInvalid
-        );
-    }
-
-    /// `expected_remote` early rejection: a key package naming anyone but the expected
-    /// principal fails BEFORE any invitation state is claimed — the same welcome then
-    /// establishes normally with the right expectation (and with `None`).
-    #[test]
-    fn test_receive_rejects_unexpected_remote() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{
-            commitment_of, make_classical_kp, make_client, test_client_id as fresh_id,
-        };
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        // Wrong expectation → rejected, nothing consumed or recorded.
-        assert_err!(
-            bob_inv.receive(
-                welcome_a.clone(),
-                alice_kp.clone(),
-                commitment_of(&alice_session),
-                b"token".to_vec(),
-                None,
-                Some(fresh_id()),
-                None
-            ),
-            crate::TwoMlsPqError::RemoteIdentityMismatch
-        );
-        assert!(bob_inv
-            .processed_welcome_group_id(welcome_a.clone())
-            .is_none());
-        assert!(bob_inv.forward_group_id(b"token".to_vec()).is_none());
-
-        // The correct expectation establishes from the very same welcome.
-        assert_ok!(bob_inv.receive(
-            welcome_a,
-            alice_kp,
-            commitment_of(&alice_session),
-            b"token".to_vec(),
-            None,
-            Some(alice.client_id().bytes),
-            None
-        ));
-    }
-
-    /// The welcome's creator leaf must match the supplied key package: a welcome from
-    /// one principal handed in with another principal's key package is rejected instead
-    /// of silently establishing against the wrong identity.
-    #[test]
-    fn test_receive_rejects_welcome_creator_kp_mismatch() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let mallory = make_client();
-        let bob = make_client();
-        let mallory_kp = make_classical_kp(&mallory);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-        // The welcome really is Alice's…
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        // …but the caller attributes it to Mallory: the join-time creator≡KP binding
-        // rejects it (before this check, the session would have established with
-        // Mallory as `their_principal_state`).
-        assert_err!(
-            bob_inv.receive(
-                welcome_a,
-                mallory_kp,
-                commitment_of(&alice_session),
-                b"token".to_vec(),
-                None,
-                None,
-                None
-            ),
-            crate::TwoMlsPqError::RemoteIdentityMismatch
-        );
-    }
-
-    /// Push-based persistence: `install_sink` pushes exactly one baseline `Checkpoint` at the
-    /// current seq (no bump); a successful `receive` bumps the seq and pushes another
-    /// `Checkpoint`; a failed (replayed) `receive` pushes nothing and leaves the seq alone;
-    /// and restoring from the newest pushed blob carries the processed ledger and the advanced
-    /// `state_seq` forward.
-    #[test]
-    fn test_invitation_push_persistence_smoke() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::{Arc, Mutex};
-
-        /// Records every pushed blob — the test analogue of a persistence layer.
-        #[derive(Default)]
-        struct RecordingSink {
-            pushes: Mutex<Vec<(u64, crate::BlobKind, Vec<u8>)>>,
-        }
-        impl crate::ArchiveSink for RecordingSink {
-            fn persist(&self, seq: u64, kind: crate::BlobKind, archive: Vec<u8>) {
-                self.pushes
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push((seq, kind, archive));
-            }
-        }
-        impl RecordingSink {
-            fn snapshot(&self) -> Vec<(u64, crate::BlobKind, Vec<u8>)> {
-                self.pushes
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone()
-            }
-            /// The newest pushed blob (highest seq) — the newest-per-slot a real sink keeps.
-            fn latest(&self) -> Vec<u8> {
-                self.snapshot()
-                    .into_iter()
-                    .max_by_key(|(seq, _, _)| *seq)
-                    .map(|(_, _, bytes)| bytes)
-                    .unwrap_or_default()
-            }
-        }
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        // install_sink pushes exactly one baseline checkpoint at seq 0, without bumping.
-        let sink = Arc::new(RecordingSink::default());
-        assert_ok!(bob_inv.install_sink(sink.clone()));
-        assert_eq!(bob_inv.state_seq(), 0);
-        let baseline = sink.snapshot();
-        assert_eq!(baseline.len(), 1);
-        assert_eq!(baseline[0].0, 0);
-        assert_eq!(baseline[0].1, crate::BlobKind::Checkpoint);
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        // A successful receive bumps the seq and pushes a fresh checkpoint.
-        assert_ok!(bob_inv.receive(
-            welcome_a.clone(),
-            alice_kp.clone(),
-            commitment_of(&alice_session),
-            b"token".to_vec(),
-            None,
-            None,
-            None
-        ));
-        assert_eq!(bob_inv.state_seq(), 1);
-        let after_receive = sink.snapshot();
-        assert_eq!(after_receive.len(), 2);
-        assert_eq!(after_receive[1].0, 1);
-        assert_eq!(after_receive[1].1, crate::BlobKind::Checkpoint);
-
-        // A failed (replayed) receive pushes nothing and does not advance the seq.
-        assert_err!(
-            bob_inv.receive(
-                welcome_a.clone(),
-                alice_kp,
-                commitment_of(&alice_session),
-                b"token".to_vec(),
-                None,
-                None,
-                None
-            ),
-            crate::TwoMlsPqError::DuplicateWelcome
-        );
-        assert_eq!(bob_inv.state_seq(), 1);
-        assert_eq!(sink.snapshot().len(), 2);
-
-        // Restore from the newest pushed blob: the advanced seq and the processed ledger
-        // survive, so the replay is still resolved to the spawned session.
-        let restored = assert_ok!(super::TwoMlsPqInvitation::restore(sink.latest()));
-        assert_eq!(restored.state_seq(), 1);
-        assert_some!(restored.processed_welcome_group_id(welcome_a));
-    }
-
-    /// AppBinding round-trip through the production establishment path: the binding
-    /// welded at `initiate` rides the §A.1 envelope and welcome, `receive` verifies it
-    /// against the caller's expectation, the return group mirrors it (so the initiator's
-    /// return-welcome join re-verifies equality with its own), and both sessions read
-    /// back the same bytes.
-    #[test]
-    fn test_app_binding_round_trips_through_establishment() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-        let binding = b"relationship-digest".to_vec();
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(
-            Arc::clone(&alice),
-            bob_kp,
-            Some(binding.clone())
-        ));
-        let envelope = assert_some!(alice_session.pending_outbound());
-        let opened = assert_ok!(bob_inv.open_establishment(envelope));
-        let bob_session = assert_ok!(bob_inv.receive(
-            assert_some!(opened.welcome),
-            alice_kp,
-            commitment_of(&alice_session),
-            b"token".to_vec(),
-            None,
-            None,
-            Some(binding.clone()),
-        ));
-
-        // The return welcome carries the mirrored binding; alice's join verifies it
-        // against her own before adopting the receive group.
-        let welcome_b = assert_some!(bob_session.pending_outbound());
-        assert_ok!(alice_session.process_incoming(welcome_b));
-        assert!(alice_session.is_established());
-        assert!(bob_session.is_established());
-
-        assert_eq!(
-            assert_ok!(alice_session.app_binding()),
-            Some(binding.clone())
-        );
-        assert_eq!(assert_ok!(bob_session.app_binding()), Some(binding));
-    }
-
-    /// AppBinding × §A.1 pre-establishment sends (v15 × v16): the binding welded at
-    /// `initiate` rides the welcome that every pre-establishment app frame re-staples,
-    /// so an acceptor joining from a RE-STAPLE (the initial envelope dropped) still
-    /// verifies its expectation — and a wrong expectation still rejects before any
-    /// invitation state is claimed.
-    #[test]
-    fn test_app_binding_verified_on_join_from_restaple() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-        let binding = b"relationship-digest".to_vec();
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(
-            Arc::clone(&alice),
-            bob_kp,
-            Some(binding.clone()),
-        ));
-        assert_ok!(alice_session.set_initial_return_key_package(alice_kp.clone()));
-        // Drop the initial envelope; send a pre-establishment app frame instead.
-        assert_ok!(alice_session.prepare_to_encrypt(None));
-        let frame = assert_ok!(alice_session.encrypt(b"bound-first".to_vec()));
-        let opened = assert_ok!(bob_inv.open_establishment(frame.cipher_text));
-        let welcome = assert_some!(opened.welcome);
-
-        // Wrong expectation rejects without claiming anything…
-        assert_err!(
-            bob_inv.receive(
-                welcome.clone(),
-                alice_kp.clone(),
-                commitment_of(&alice_session),
-                b"tok".to_vec(),
-                None,
-                None,
-                Some(b"wrong-relationship".to_vec()),
-            ),
-            crate::TwoMlsPqError::AppBindingMismatch
-        );
-        // …and the right one joins from the re-staple, reads its stapled message,
-        // and reads back the binding.
-        let bob_session = assert_ok!(bob_inv.receive(
-            welcome,
-            alice_kp,
-            commitment_of(&alice_session),
-            b"tok".to_vec(),
-            None,
-            None,
-            Some(binding.clone()),
-        ));
-        let got = assert_some!(assert_ok!(
-            bob_session.process_incoming(assert_some!(opened.stapled_message))
-        ));
-        assert_eq!(
-            assert_some!(got.application_message).app_message_data,
-            b"bound-first"
-        );
-        assert_eq!(assert_ok!(bob_session.app_binding()), Some(binding));
-    }
-
-    /// A welcome whose binding does not match the caller's expectation is rejected
-    /// BEFORE any invitation state is claimed — on a single-use invitation (the
-    /// strictest case: consumption drops the captured key package), so the very same
-    /// welcome is still accepted once the caller supplies the right expectation.
-    #[test]
-    fn test_receive_rejects_app_binding_mismatch_before_consumption() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(false)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(
-            Arc::clone(&alice),
-            bob_kp,
-            Some(b"right-relationship".to_vec())
-        ));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        assert_err!(
-            bob_inv.receive(
-                welcome_a.clone(),
-                alice_kp.clone(),
-                commitment_of(&alice_session),
-                b"token".to_vec(),
-                None,
-                None,
-                Some(b"wrong-relationship".to_vec()),
-            ),
-            crate::TwoMlsPqError::AppBindingMismatch
-        );
-        // Nothing was claimed: no ledger entry, no forward entry, and the single-use
-        // key package is not consumed…
-        assert!(bob_inv
-            .processed_welcome_group_id(welcome_a.clone())
-            .is_none());
-        assert!(bob_inv.forward_group_id(b"token".to_vec()).is_none());
-        // …so the genuine welcome still establishes with the correct expectation.
-        assert_ok!(bob_inv.receive(
-            welcome_a,
-            alice_kp,
-            commitment_of(&alice_session),
-            b"token".to_vec(),
-            None,
-            None,
-            Some(b"right-relationship".to_vec()),
-        ));
-    }
-
-    /// An UNBOUND welcome against a stated expectation is the strip/absence direction of
-    /// the mismatch — rejected, and the invitation stays usable without the expectation.
-    #[test]
-    fn test_receive_rejects_missing_app_binding_when_expected() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        assert_err!(
-            bob_inv.receive(
-                welcome_a.clone(),
-                alice_kp.clone(),
-                commitment_of(&alice_session),
-                b"token".to_vec(),
-                None,
-                None,
-                Some(b"expected-relationship".to_vec()),
-            ),
-            crate::TwoMlsPqError::AppBindingMismatch
-        );
-        assert_ok!(bob_inv.receive(
-            welcome_a,
-            alice_kp,
-            commitment_of(&alice_session),
-            b"token".to_vec(),
-            None,
-            None,
-            None
-        ));
-    }
-
-    /// A BOUND welcome against no expectation is never silently accepted — the caller
-    /// must state the binding it can verify; with it, the same welcome establishes.
-    #[test]
-    fn test_receive_rejects_unexpected_app_binding() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-        let binding = b"relationship-digest".to_vec();
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(
-            Arc::clone(&alice),
-            bob_kp,
-            Some(binding.clone())
-        ));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        assert_err!(
-            bob_inv.receive(
-                welcome_a.clone(),
-                alice_kp.clone(),
-                commitment_of(&alice_session),
-                b"token".to_vec(),
-                None,
-                None,
-                None,
-            ),
-            crate::TwoMlsPqError::AppBindingMismatch
-        );
-        assert_ok!(bob_inv.receive(
-            welcome_a,
-            alice_kp,
-            commitment_of(&alice_session),
-            b"token".to_vec(),
-            None,
-            None,
-            Some(binding),
-        ));
-    }
-
-    /// An EMPTY expectation is reserved-invalid and rejected up front, lock-free —
-    /// no group can carry an empty binding, so it could never match. The invitation
-    /// is untouched: the same welcome establishes with the honest (None) expectation.
-    #[test]
-    fn test_receive_rejects_empty_expected_app_binding() {
-        use crate::session::TwoMlsPqSession;
-        use crate::test_utils::{commitment_of, make_classical_kp, make_client};
-        use std::sync::Arc;
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-
-        let bob_inv = assert_ok!(super::TwoMlsPqInvitation::restore(assert_ok!(
-            bob.generate_invitation(true)
-        )));
-        let bob_kp = bob_inv.combiner_key_package();
-
-        let alice_session = assert_ok!(TwoMlsPqSession::initiate(Arc::clone(&alice), bob_kp, None));
-        let welcome_a = assert_some!(alice_session.initial_welcome());
-
-        assert_err!(
-            bob_inv.receive(
-                welcome_a.clone(),
-                alice_kp.clone(),
-                commitment_of(&alice_session),
-                b"token".to_vec(),
-                None,
-                None,
-                Some(Vec::new()),
-            ),
-            crate::TwoMlsPqError::AppBindingMismatch
-        );
-        assert_ok!(bob_inv.receive(
-            welcome_a,
-            alice_kp,
-            commitment_of(&alice_session),
-            b"token".to_vec(),
-            None,
-            None,
-            None
-        ));
     }
 }

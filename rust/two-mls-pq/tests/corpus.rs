@@ -309,5 +309,5 @@ fn decode_combiner_key_package_reads_frozen_invitation_kp() -> Res {
 #[test]
 fn version_and_contract_are_reported() {
     assert!(!version().is_empty());
-    assert_eq!(binding_contract_version(), 36);
+    assert_eq!(binding_contract_version(), 37);
 }

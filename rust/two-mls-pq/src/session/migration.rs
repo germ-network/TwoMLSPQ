@@ -819,35 +819,6 @@ pub(super) fn decoded_update_target(proposal_bytes: &[u8]) -> Option<(Vec<u8>, V
     Some((client_id, identity.signature_key.as_bytes().to_vec()))
 }
 
-/// The leaf HPKE public key of the session's single staged Update
-/// (`staged_updates`), if still present in recv-classical's own-proposal
-/// cache. Test-only: an independent cross-check for `own_offer_window`'s
-/// `framed_leaf_key`. Gated on `cryptokit`, not just `#[cfg(test)]`, since
-/// every call site is a migration test requiring the CryptoKit
-/// representation.
-#[cfg(all(test, feature = "cryptokit"))]
-pub(super) fn staged_update_leaf_key<Cfg: mls_rs::client_builder::MlsConfig>(
-    recv_classical: &mls_rs::Group<Cfg>,
-    latest_own_offer: Option<&[u8]>,
-    provider: &impl CipherSuiteProvider,
-) -> Result<Option<Vec<u8>>> {
-    let Some(latest) = latest_own_offer else {
-        return Ok(None);
-    };
-    let Ok(latest_hash) = provider.hash(latest) else {
-        return Ok(None);
-    };
-    for entry in recv_classical
-        .own_proposals_for_swift_export()
-        .map_err(map_swift_export_err)?
-    {
-        if entry.message_hash == latest_hash {
-            return Ok(update_leaf_public_key(&entry.proposal));
-        }
-    }
-    Ok(None)
-}
-
 /// Dedupe `pending` entries by `key.signing_key`: a leaf re-proposing the
 /// same target every frame collapses to one entry, including a real mls-rs
 /// signer entry against a generalized catch-up entry for the same target
@@ -1954,11 +1925,6 @@ mod tests {
     #[cfg(feature = "cryptokit")]
     use crate::test_fixtures;
     #[cfg(feature = "cryptokit")]
-    use crate::test_utils::{
-        commitment_of, establish_confirmed_sessions, make_classical_kp, make_client,
-        make_combiner_kp,
-    };
-    #[cfg(feature = "cryptokit")]
     use crate::{assert_ok, assert_some, TwoMlsPqError};
 
     // Migration happy paths require the CryptoKit 96-byte ML-KEM representation;
@@ -2190,88 +2156,5 @@ mod tests {
         assert!(export.pq_leaf_custody.is_none());
         assert!(export.leaf_keys.recv_pq.current.is_none());
         assert!(assert_some!(export.deployed_state).no_custody.recv_pq);
-    }
-
-    /// Writes the `rust-migration` states, as the bytes `restore` reads, into
-    /// `$TWOMLSPQ_RECORD_RUST_CORPUS/<state>/{checkpoint,core}.bin`.
-    #[cfg(feature = "cryptokit")]
-    #[test]
-    #[ignore = "writes fixtures"]
-    fn capture_rust_migration_fixtures() {
-        use super::super::archive::{encode_checkpoint, encode_core};
-
-        let dir = std::path::PathBuf::from(
-            std::env::var("TWOMLSPQ_RECORD_RUST_CORPUS").expect("TWOMLSPQ_RECORD_RUST_CORPUS"),
-        );
-        let write = |name: &str, session: &super::TwoMlsPqSession| {
-            let mut inner = session.lock();
-            let checkpoint = assert_ok!(encode_checkpoint(&mut inner));
-            let core = assert_ok!(encode_core(&mut inner));
-            let state = dir.join(name);
-            std::fs::create_dir_all(&state).unwrap();
-            std::fs::write(state.join("checkpoint.bin"), checkpoint).unwrap();
-            std::fs::write(state.join("core.bin"), core).unwrap();
-        };
-
-        let (alice, bob) = establish_confirmed_sessions();
-        write("established-initiator", &alice);
-        write("established-acceptor", &bob);
-
-        let alice = make_client();
-        let bob = make_client();
-        let session = assert_ok!(super::TwoMlsPqSession::initiate(
-            alice,
-            make_combiner_kp(&bob),
-            None
-        ));
-        write("bare-initiator", &session);
-
-        let alice = make_client();
-        let bob = make_client();
-        let session = assert_ok!(super::TwoMlsPqSession::initiate(
-            std::sync::Arc::clone(&alice),
-            make_combiner_kp(&bob),
-            None
-        ));
-        assert_ok!(alice.generate_key_package(crate::MlsCipherSuite::x25519_chacha()));
-        assert_ok!(session.set_initial_app_payload(b"host-signed-establishment".to_vec()));
-        assert_ok!(session.prepare_to_encrypt(None));
-        assert_ok!(session.encrypt(b"hello-before-establishment".to_vec()));
-        write("initiator-with-payload", &session);
-
-        let alice = make_client();
-        let bob = make_client();
-        let session = assert_ok!(super::TwoMlsPqSession::initiate(
-            alice,
-            make_combiner_kp(&bob),
-            None
-        ));
-        assert_ok!(session.set_initial_return_key_package(b"bare-classical-kp".to_vec()));
-        write("initial-return-kp-impossible", &session);
-
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-        let bob_inv = assert_ok!(crate::key_packages::TwoMlsPqInvitation::restore(
-            assert_ok!(bob.generate_invitation(true))
-        ));
-        let alice_s = assert_ok!(super::TwoMlsPqSession::initiate(
-            std::sync::Arc::clone(&alice),
-            bob_inv.combiner_key_package(),
-            None
-        ));
-        let commitment = commitment_of(&alice_s);
-        let opened =
-            assert_ok!(bob_inv.open_establishment(assert_some!(alice_s.pending_outbound())));
-        let bob_s = assert_ok!(bob_inv.receive(
-            assert_some!(opened.welcome),
-            alice_kp,
-            commitment,
-            b"tok".to_vec(),
-            None,
-            None,
-            None,
-        ));
-        write("acceptor-pre-bootstrap", &bob_s);
     }
 }

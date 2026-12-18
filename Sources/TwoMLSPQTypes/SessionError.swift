@@ -126,18 +126,12 @@ public struct SessionError: Error, Sendable {
 		/// Persisted blobs are corrupt / incompatible (version or PQ-epoch manifest mismatch).
 		/// Discard and re-establish; regenerate state.
 		case archiveInvalid
-		/// A persisted session archive whose checkpoint slot is not yet sealed. The state is NOT
-		/// KNOWN-CORRUPT — the gap is structural, not corruption, so do NOT discard or re-establish
-		/// over it (that is `archiveInvalid`'s job).
-		///
-		/// A checkpoint is minted only by a PQ round on the LIVE session that persisted this
-		/// archive. An archive whose establishing process exited before any PQ round cannot
-		/// self-heal by retrying — that gap is closed by the engine surfacing the acceptor
-		/// baseline at establishment.
-		///
-		/// Scoped today to the one nil-checkpoint guard in the downstream restore leaf
-		/// (CoreAppLogic `TwoMLSSessionRestore`); never produced by TwoMLSPQ's own
-		/// `SessionErrorBridge` (crate errors map elsewhere).
+		/// A session row that cannot be handled yet, though it is NOT KNOWN-CORRUPT — do NOT
+		/// discard or re-establish over it (that is `archiveInvalid`'s job). Two sources:
+		/// an archive whose checkpoint slot is not yet sealed (the downstream restore leaf's
+		/// nil-checkpoint guard, which retrying cannot heal on its own), and a migration
+		/// export that hit torn in-memory state (the export must be redone from a freshly
+		/// reloaded row).
 		case checkpointPending
 		/// The remote key package's credential doesn't match the authenticated identity. The
 		/// invitation is NOT consumed.
@@ -230,7 +224,8 @@ public struct SessionError: Error, Sendable {
 				// let an exit ack them away.
 				return .retryLater
 			case .checkpointPending:
-				// Not corruption: retry the restore and keep the artifact — no frame to spool.
+				// Not corruption: retry the restore or the export from a fresh reload and keep
+				// the artifact — no frame to spool.
 				return .retryLater
 			case .credentialRejected:
 				return .approveAndReprocess

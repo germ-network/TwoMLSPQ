@@ -165,7 +165,7 @@ pub(crate) fn encode_pre_establishment_app(app: &[u8]) -> Vec<u8> {
 ///
 /// No bind appears here: every round's closing bind rides the message path as the frame
 /// staple, so it reaches the host as an ordinary message frame for `process_incoming`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PqFrameKind {
     /// 0x13 — A.3 bootstrap: this side's PQ key package.
     BootstrapKeyPackage,
@@ -187,7 +187,7 @@ pub enum PqFrameKind {
 /// repeated hand-outs of one frame carry the same wire bytes. The choice is the host's
 /// because only the host knows how it transmits: the trade is unlinkability against a
 /// stable base, and neither is safer in general.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SideBandSealing {
     /// Seal afresh on every hand-out — a new random nonce, so repeated sends of one
     /// retained frame are distinct on the wire and a passive observer cannot correlate
@@ -217,7 +217,6 @@ pub enum SideBandSealing {
 /// any byte that is not one of the six side-band tags — the host treats that as a malformed
 /// side-band frame. Single source of truth for the wire tags: the host dispatches on the
 /// returned kind rather than matching raw bytes it would otherwise have to keep in sync here.
-#[uniffi::export]
 pub fn pq_frame_kind(tag: u8) -> Option<PqFrameKind> {
     Some(match tag {
         PQ_BOOTSTRAP_KP_TAG => PqFrameKind::BootstrapKeyPackage,
@@ -233,7 +232,7 @@ pub fn pq_frame_kind(tag: u8) -> Option<PqFrameKind> {
 /// What `open_incoming` found once the header seal was removed — the routing signal the
 /// plaintext tag byte carried before header encryption hid it. The host dispatches on
 /// this: `Message` to `process_incoming`, `PqSideBand` to the named `pq_*` entry point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenedFrameKind {
     /// A standalone welcome (`0x01`) or message frame (`0x03`) — route the opened frame
     /// to `process_incoming`, which handles both by their now-decrypted leading tag.
@@ -244,7 +243,7 @@ pub enum OpenedFrameKind {
 
 /// The result of removing a frame's header seal: the plaintext frame plus its routing
 /// kind. The frame is the exact bytes the pre-header-encryption entry points expect.
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone)]
 pub struct OpenedFrame {
     pub kind: OpenedFrameKind,
     pub frame: Vec<u8>,

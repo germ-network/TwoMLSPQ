@@ -1092,47 +1092,6 @@ impl SessionInner {
     }
 }
 
-// Test-only, deliberately OUTSIDE the `#[uniffi::export]` block below: staging is not part of the
-// FFI surface. `prepare_to_encrypt(Some(id))` admits an unstaged id on the fly (lazy staging via
-// `admit_candidate`), so a proposal needs no separate stage call — a session advances state only by
-// sending, and staging that never rides a frame buys nothing.
-#[cfg(test)]
-impl TwoMlsPqSession {
-    /// Eagerly stage a rotation candidate, minting its signing keys internally. Kept for the
-    /// tests, which exercise stage-without-send invariants (the deferred-slot overflow, an
-    /// archive cut mid-stage, the idempotent no-persist guard) in isolation — the app never
-    /// needs it (it proposes lazily via `prepare_to_encrypt(Some(id))`).
-    ///
-    /// Idempotent-ish, matching the classical `propose`: staging the id already staged is
-    /// a no-op (the existing staged identity — and its freshly minted keys — is kept); a
-    /// different id becomes a second in-flight candidate.
-    pub(crate) fn stage_rotation(&self, new_client_id: Vec<u8>) -> Result<()> {
-        // Empty is reserved: the rotation commit announces the id via the committer's
-        // leaf credential, and an empty credential id is indistinguishable from no
-        // announcement — the handoff would be structurally invisible to the peer.
-        if new_client_id.is_empty() {
-            return Err(TwoMlsPqError::InvalidClientId);
-        }
-        // Guard-first: staging an id already in flight (or already parked as the next request)
-        // is an idempotent no-op — return before the persist choke point so it neither bumps the
-        // seq nor pushes a Core for a state that did not change.
-        {
-            let inner = self.lock();
-            if inner
-                .staged_candidates
-                .iter()
-                .any(|staged| staged.client_id().bytes == new_client_id)
-                || inner.deferred_candidate.as_deref() == Some(new_client_id.as_slice())
-            {
-                return Ok(());
-            }
-        }
-        self.mutate_and_persist(crate::BlobKind::Core, |inner| {
-            inner.admit_candidate(new_client_id)
-        })
-    }
-}
-
 // Private receive plumbing, shared by `process_incoming` and the contract-26
 // approved re-feed. In its own non-`#[uniffi::export]` impl: uniffi scaffolds
 // every fn in an exported block (FFI-unsafe param types fail the build), and
@@ -1758,7 +1717,6 @@ impl TwoMlsPqSession {
     }
 }
 
-#[uniffi::export]
 impl TwoMlsPqSession {
     /// Prepare a pending proposal nonce and stage it for binding into the next outbound message.
     ///

@@ -63,7 +63,7 @@ jobs:
       # aws-lc is the portable provider (both halves, real ML-KEM-768); `cryptokit` is
       # Apple-only and linted/tested in the macos-cryptokit job.
       - name: Clippy (awslc)
-        run: cargo clippy --all-targets --features awslc,benchmark_util -- -D warnings
+        run: cargo clippy --all-targets --features awslc -- -D warnings
 
       # The `cryptokit` feature must not build off-Apple (guarded by a compile_error! in
       # providers.rs). Assert the build fails, so a regression that makes it build on
@@ -180,7 +180,7 @@ jobs:
       # The FULL suite — including every PQ (ML-KEM-768) path — on the portable aws-lc
       # provider. The macos-cryptokit job runs the same suite on Apple CryptoKit.
       - name: Test (awslc)
-        run: cargo test --features awslc,benchmark_util
+        run: cargo test --features awslc
 
   bindgen-check:
     name: UniFFI bindgen check

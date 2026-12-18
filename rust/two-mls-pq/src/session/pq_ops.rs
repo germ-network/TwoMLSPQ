@@ -546,7 +546,6 @@ impl SessionInner {
     }
 }
 
-#[uniffi::export]
 impl TwoMlsPqSession {
     /// Responder — authenticate the initiator's EK, SEAL a fresh secret to it (bound to our
     /// current PQ epoch), hold it, and park the ciphertext message (tag 0x19, itself an MLS
@@ -1371,7 +1370,6 @@ impl SessionInner {
     }
 }
 
-#[uniffi::export]
 impl TwoMlsPqSession {
     /// Whose move the PQ side-band is: true when this side owes the next operation.
     /// The initiator owes the A.3 bootstrap; completing an operation passes the turn.

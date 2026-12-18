@@ -1,5 +1,4 @@
 [lib]
-bench = false
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [package]
@@ -16,7 +15,6 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 # artifact and cannot be mixed, so a second version stream could only ever disagree with
 # the contract check.
 authors.workspace = true
-autobenches = false
 edition.workspace = true
 license.workspace = true
 name = "two-mls-pq"
@@ -28,9 +26,6 @@ version = "0.1.0"
 workspace = true
 
 [features]
-# Exposes bench fixtures and gates the `benches/*` targets; combine with `cryptokit`
-# for real ML-KEM-768 numbers.
-benchmark_util = ["apq/benchmark_util"]
 # Exactly one crypto-provider family backs a build (see src/providers.rs); no default —
 # consumers and CI pick explicitly. cryptokit wins if both are enabled (--all-features
 # on an Apple dev machine).
@@ -51,35 +46,6 @@ zeroize = { workspace = true }
 uniffi = { workspace = true, features = ["build"] }
 
 [dev-dependencies]
-criterion = { version = "0.8", default-features = false, features = [
-  "cargo_bench_support",
-  "html_reports",
-  "plotters",
-] }
 # Test-only: read the frozen migration corpus (JSON rows holding base64 archives).
 base64 = "0.23.1"
-# Test-only: parses the swift-export CBOR snapshot directly, the same technique the
-# mls-rs fork's own `export_for_swift_placing_pending` tests use, to verify recv-classical's
-# snapshot carries only the placement's Snapshot-placed pending_updates keys.
-ciborium = "0.2"
 serde_json = "1.0.157"
-
-[[bench]]
-harness = false
-name = "kp_generation"
-required-features = ["benchmark_util"]
-
-[[bench]]
-harness = false
-name = "establishment"
-required-features = ["benchmark_util"]
-
-[[bench]]
-harness = false
-name = "messaging"
-required-features = ["benchmark_util"]
-
-[[bench]]
-harness = false
-name = "sizes"
-required-features = ["benchmark_util"]

@@ -42,16 +42,12 @@ let package = Package(
 	// floor to iOS 18/macOS 15.
 	platforms: [.iOS(.v18), .macOS(.v15)],
 	products: [
-		// The forward-looking PUBLIC product: the concrete PQ types (`PQSession`,
-		// `PQInvitation`, `PQClient`, …), their value/currency types, the UniFFI
-		// binding, and the migrators (`import TwoMLSPQMigrate`). The backward-compat shim
-		// PROTOCOLS live in the separate `AbstractTwoMLS` package (which depends on and
-		// re-exports this), keeping this product's surface clear of the legacy-shim
-		// abstraction.
+		// The PUBLIC product: the archive readers (`PQSession`, `PQInvitation`), their
+		// value/currency types, the UniFFI binding, and the migrators
+		// (`import TwoMLSPQMigrate`).
 		// Every target that depends on `TwoMLSPQBinding` must ship in THIS product and no
 		// other. Xcode dedups per product, so a second product carrying the binding links a
-		// second copy into the same process. Each copy keeps its own callback handle map
-		// while Rust keeps one vtable, and a callback then aborts on a stale handle.
+		// second copy of it into the same process.
 		.library(
 			name: "TwoMLSPQ",
 			targets: ["TwoMLSPQ", "TwoMLSPQMigrate"]
@@ -65,18 +61,6 @@ let package = Package(
 		),
 	],
 	dependencies: [
-		// TEST-ONLY. The `TwoMLSPQ` module has no external Swift dependencies: digests and
-		// routing ids cross its surface as self-describing `Data` this package owns (see
-		// PQDigest.swift), so a suite change ships from here without a CommProtocol
-		// release. The test target still mints client ids with `AgentPrivateKey` the way
-		// the app does — `ClientID` IS `AgentPublicKey.wireFormat`, carried opaquely but
-		// persisted in MLS group state, so testing against the real encoding is the point.
-		// Temporary revision pin to autonomous-comm-protocol's swift-crypto-5
-		// branch (#59); replace with the released version once it cuts.
-		.package(
-			url: "https://github.com/germ-network/autonomous-comm-protocol.git",
-			from: "1.13.0"
-		),
 		// The native engine `TwoMLSPQMigrate` mints into (`InvitationMigration`,
 		// `SessionMigration`). 0.3.0 is the first release that takes the per-group
 		// signing keys and deployed-state inputs this export carries; its transitive
@@ -103,10 +87,11 @@ let package = Package(
 		),
 	],
 	targets: [
-		// The public product: the hand-written concrete PQ types, top-level in this module
-		// (the currency types live in the `TwoMLSPQTypes` target, re-exported). Depends only on
-		// the internal binding target below (so the raw UniFFI interface types stay out of this
-		// surface) — no external Swift packages.
+		// The public product's archive readers: `PQSession` and `PQInvitation` restore a stored
+		// row and export it, top-level in this module (the currency types live in the
+		// `TwoMLSPQTypes` target, re-exported). Depends only on the internal binding target
+		// below, and `migrationExport()` returns its record types for `TwoMLSPQMigrate` —
+		// no external Swift packages.
 		.target(
 			name: "TwoMLSPQ",
 			dependencies: ["TwoMLSPQBinding", "TwoMLSPQTypes"]
@@ -117,7 +102,7 @@ let package = Package(
 		// The generated UniFFI binding (`two_mls_pq.swift`, owning its own `RustBuffer` from
 		// `two_mls_pqFFI`). An INTERNAL target — not vended — so its `@unchecked Sendable`
 		// interface classes never reach a public consumer; the `TwoMLSPQ` wrapper types are
-		// the only supported handles. Kept a distinct module so its generated `PrincipalState`/
+		// the only supported handles, and the migration export records they return. Kept a distinct module so its generated `PrincipalState`/
 		// `SideBandSealing`/… don't collide with the wrapper's currency types of the same name.
 		.target(
 			name: "TwoMLSPQBinding",
@@ -145,16 +130,14 @@ let package = Package(
 				.product(name: "MLSCodec", package: "swift-mls"),
 			]
 		),
-		// The concrete/FFI-level suites: raw-FFI invitation flows and the total
-		// TwoMlsPqError → SessionError mapping (`@testable` for the internal error bridge +
-		// `import TwoMLSPQBinding` for the raw crate cases). The abstract-surface suites live
-		// in the AbstractTwoMLS package, which owns the protocols + conformances.
+		// The wrapper's own suites: the total TwoMlsPqError → SessionError mapping
+		// (`@testable` for the internal error bridge, `import TwoMLSPQBinding` for the raw
+		// crate cases) and the restore and export of stored rows.
 		.testTarget(
 			name: "TwoMLSPQTests",
 			dependencies: [
 				"TwoMLSPQ",
 				"TwoMLSPQBinding",
-				.product(name: "CommProtocol", package: "autonomous-comm-protocol"),
 			],
 			resources: [.copy("Resources")]
 		),

@@ -10,11 +10,6 @@ version = "0.1.0"
 [lints]
 workspace = true
 
-[features]
-# Exposes measurement fixtures (e.g. full PQ updatePath commit size) for benchmarks only;
-# never enabled in production.
-benchmark_util = []
-
 # Crypto-provider agnostic: apq depends only on trait crates. Concrete providers (CryptoKit,
 # aws-lc, …) are injected by the consumer as generic parameters — see `CryptoConfig`.
 [dependencies]
