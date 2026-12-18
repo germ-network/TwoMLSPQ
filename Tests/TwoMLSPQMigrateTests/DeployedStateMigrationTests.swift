@@ -19,6 +19,16 @@ final class DeployedStateMigrationTests: XCTestCase {
 	private let classicalProvider = SwiftCryptoProvider().cipherSuiteProvider(
 		for: .curve25519ChaCha)!
 	private let pqProvider = MLKEM768CipherSuiteProvider()
+	private var recorder: CorpusRecorder!
+
+	override func setUp() {
+		recorder = CorpusRecorder.start(self)
+	}
+
+	private func register(_ pair: BornDedicatedPair) {
+		recorder.session("alice", pair.alice)
+		recorder.session("bob", pair.bob)
+	}
 
 	// MARK: - Rotate-before-bind: a mis-signed A.5 parks, then drops at import
 
@@ -67,6 +77,8 @@ final class DeployedStateMigrationTests: XCTestCase {
 			welcome: welcome, theirClassicalKeyPackage: aliceKP,
 			bootstrapKpCommitment: commitment, spawnToken: Data("rbb-spawn".utf8),
 			newClientId: nil, expectedRemote: nil, expectedAppBinding: nil)
+		recorder.session("alice", aliceSession)
+		recorder.session("bob", bobSession)
 
 		// Bob's leg 2: his send-PQ tree (Group_B.pq) is founded HERE, from alice's KP
 		// frozen at `initiate()` — the presentation that never gets revised.
@@ -116,6 +128,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 		_ = try bobSession.processIncoming(ciphertext: opener.cipherText)
 
 		// Export alice: CARRIED, not refused.
+		recorder.freeze("alice")
 		let export = try aliceSession.migrationExport()
 		guard case .rekeyInitiated = export.pqInflight else {
 			XCTFail(
@@ -149,6 +162,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 		XCTAssertTrue(nativeAlice.myPQTurn)
 		_ = try nativeAlice.prepareToEncrypt()
 		let followUp = try nativeAlice.encrypt(Data("post-restore-a5".utf8))
+		recorder.freeze("bob")
 		let bobOpened = try XCTUnwrap(
 			bobSession.processIncoming(ciphertext: followUp.frame))
 		XCTAssertEqual(
@@ -259,6 +273,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 			aliceSession.processIncoming(ciphertext: canonicalize2Frame.cipherText))
 		XCTAssertEqual(aliceCanon2Opened.remoteCommit?.newRecipient, id2)
 
+		recorder.freeze("alice")
 		let export = try aliceSession.migrationExport()
 
 		// send-PQ still lags id0 — it was never the RESPONDER of any round.
@@ -292,6 +307,10 @@ final class DeployedStateMigrationTests: XCTestCase {
 		_ = try bobSession.prepareToEncrypt(proposing: nil)
 		let bobFrame = try bobSession.encrypt(
 			appMessage: Data("bob-to-migrated-alice".utf8))
+		recorder.frame(
+			from: "bob", to: "alice", api: "processIncoming",
+			bytes: bobFrame.cipherText,
+			expected: "bob-to-migrated-alice")
 		let opened = try nativeAlice.processIncoming(bobFrame.cipherText)
 		guard case .decrypted(let decrypted) = opened else {
 			XCTFail("expected a decrypted application frame, got \(opened)")
@@ -301,6 +320,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 
 		_ = try nativeAlice.prepareToEncrypt()
 		let reply = try nativeAlice.encrypt(Data("migrated-alice-to-bob".utf8))
+		recorder.freeze("bob")
 		let bobGot = try XCTUnwrap(bobSession.processIncoming(ciphertext: reply.frame))
 		XCTAssertEqual(
 			bobGot.applicationMessage?.appMessageData,
@@ -336,6 +356,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 
 		// At rest nothing is framed, so the window carries all three offers plus the
 		// baseline same-identity refresh `establishFullPair` already left cached (4 total).
+		recorder.freeze("alice")
 		let export = try aliceSession.migrationExport()
 		let window = try XCTUnwrap(
 			export.deployedState?.ownOffers, "expected an outstanding own-offer window")
@@ -356,6 +377,10 @@ final class DeployedStateMigrationTests: XCTestCase {
 		let bobPrepared = try bobSession.prepareToEncrypt(proposing: nil)
 		XCTAssertTrue(bobPrepared.didCommit, "bob's fold of the older offer should commit")
 		let foldFrame = try bobSession.encrypt(appMessage: Data("fold-older".utf8))
+		recorder.frame(
+			from: "bob", to: "alice", api: "processIncoming",
+			bytes: foldFrame.cipherText,
+			expected: "fold-older")
 
 		// Native alice's `processIncoming` without the blob throws `.ownOfferWindowRequired`
 		// — her framed `stagedUpdates` only carries offer #3, not the ref bob's commit
@@ -392,6 +417,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 			bobSession.processIncoming(ciphertext: kPrimeFrame.cipherText))
 		let kPrimeOffer = try XCTUnwrap(bobOpened.proposal)
 
+		recorder.freeze("alice")
 		let export = try aliceSession.migrationExport()
 		let recvEntry = try XCTUnwrap(
 			export.leafKeys.recvClassical.pending.first { $0.target == ownId.bytes })
@@ -421,6 +447,10 @@ final class DeployedStateMigrationTests: XCTestCase {
 		XCTAssertTrue(bobPrepared.didCommit, "bob's fold of the K′ offer should commit")
 		XCTAssertEqual(bobPrepared.committedRemoteClientId, ownId)
 		let foldFrame = try bobSession.encrypt(appMessage: Data("fold-k-prime".utf8))
+		recorder.frame(
+			from: "bob", to: "alice", api: "processIncoming",
+			bytes: foldFrame.cipherText,
+			expected: "fold-k-prime")
 
 		// Native alice's first attempt, no window blob, must throw.
 		var nativeAliceRetry = nativeAlice
@@ -448,6 +478,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 	/// re-proposal of the same target to one entry, not grow with the call count.
 	func testBornDedicatedRepeatedSameIdCandidateFramesCollapseToOnePendingEntry() throws {
 		let (pair, _) = try RustSessionTestHelpers.bornDedicatedInstalledUnfolded()
+		register(pair)
 
 		for i in 0..<5 {
 			_ = try pair.bob.prepareToEncrypt(
@@ -457,6 +488,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 			_ = try pair.alice.processIncoming(ciphertext: frame.cipherText)
 		}
 
+		recorder.freeze("bob")
 		let export = try pair.bob.migrationExport()
 		let forDedicated = export.leafKeys.recvClassical.pending.filter {
 			$0.target == pair.dedicatedId
@@ -479,6 +511,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 	/// `recv_classical`'s pending entry.
 	func testBornDedicatedMixedIdentityAndCandidateOffersPreferTheIdentityKey() throws {
 		let (pair, _) = try RustSessionTestHelpers.bornDedicatedInstalledUnfolded()
+		register(pair)
 
 		// A plain self-refresh: bob's recv-classical leaf still presents the invitation
 		// identity, so re-proposing his OWN (dedicated) identity is a genuine credential
@@ -496,6 +529,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 			appMessage: Data("same-id-candidate".utf8))
 		_ = try pair.alice.processIncoming(ciphertext: candidateFrame.cipherText)
 
+		recorder.freeze("bob")
 		let export = try pair.bob.migrationExport()
 		let recvEntry = try XCTUnwrap(
 			export.leafKeys.recvClassical.pending.first {
@@ -522,6 +556,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 	/// (mint independently re-checks every window offer against current/pending).
 	func testBornDedicatedFramedIdentityCatchupDropsTheRealSameIdCandidateOffer() throws {
 		let (pair, _) = try RustSessionTestHelpers.bornDedicatedSameIdHandoffUnfolded()
+		register(pair)
 
 		// A plain self-refresh: bob's recv-classical leaf still presents the invitation
 		// identity, so this is a genuine credential change — an identity-signed catch-up,
@@ -529,6 +564,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 		// candidate (K′) offer outstanding for bob's dedicated id.
 		_ = try pair.bob.prepareToEncrypt(proposing: nil)
 
+		recorder.freeze("bob")
 		let export = try pair.bob.migrationExport()
 		let recvEntry = try XCTUnwrap(
 			export.leafKeys.recvClassical.pending.first {
@@ -553,6 +589,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 	/// outstanding, and the mint must still accept the archive.
 	func testBornDedicatedFramedSameIdCandidateWinsOverARealIdentityCatchup() throws {
 		let (pair, _) = try RustSessionTestHelpers.bornDedicatedSameIdHandoffUnfolded()
+		register(pair)
 
 		// A plain self-refresh: bob's recv-classical leaf still presents the invitation
 		// identity, so this is a genuine credential change — a real, identity-signed
@@ -567,6 +604,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 		_ = try pair.bob.prepareToEncrypt(
 			proposing: TwoMLSPQBinding.ClientId(bytes: pair.dedicatedId))
 
+		recorder.freeze("bob")
 		let export = try pair.bob.migrationExport()
 		let recvEntry = try XCTUnwrap(
 			export.leafKeys.recvClassical.pending.first {
@@ -611,6 +649,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 
 		_ = try alice.processIncoming(ciphertext: commitFrame.cipherText)
 
+		recorder.freeze("alice")
 		let export = try alice.migrationExport()
 		XCTAssertTrue(
 			export.leafKeys.recvClassical.pending.isEmpty,
@@ -626,6 +665,7 @@ final class DeployedStateMigrationTests: XCTestCase {
 		// A subsequent native send must still work.
 		_ = try nativeAlice.prepareToEncrypt()
 		let followUp = try nativeAlice.encrypt(Data("post-restore".utf8))
+		recorder.freeze("bob")
 		let bobGot = try XCTUnwrap(bob.processIncoming(ciphertext: followUp.frame))
 		XCTAssertEqual(bobGot.applicationMessage?.appMessageData, Data("post-restore".utf8))
 	}
@@ -689,6 +729,8 @@ final class DeployedStateMigrationTests: XCTestCase {
 
 		XCTAssertTrue(aliceSession.isFullyEstablished())
 		XCTAssertTrue(bobSession.isFullyEstablished())
+		recorder.session("alice", aliceSession)
+		recorder.session("bob", bobSession)
 		return (aliceSession, bobSession)
 	}
 }

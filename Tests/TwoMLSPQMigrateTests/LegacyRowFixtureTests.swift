@@ -67,6 +67,11 @@ class LegacyRowFixtureTests: XCTestCase {
 	private let classicalProvider = SwiftCryptoProvider().cipherSuiteProvider(
 		for: .curve25519ChaCha)!
 	private let pqProvider = MLKEM768CipherSuiteProvider()
+	private var recorder: CorpusRecorder!
+
+	override func setUp() {
+		recorder = CorpusRecorder.start(self)
+	}
 
 	private func fixturesDir() -> URL {
 		Bundle.module.resourceURL!.appendingPathComponent("Fixtures/\(Self.fixtureVersion)")
@@ -109,6 +114,7 @@ class LegacyRowFixtureTests: XCTestCase {
 		let sideMeta = side == "initiator" ? pointMeta.initiator : pointMeta.acceptor
 
 		let session = try restore(row)
+		recorder.session(side == "initiator" ? "alice" : "bob", session)
 
 		XCTAssertEqual(
 			session.stateSeq(), max(sideMeta.coreSeq ?? 0, sideMeta.checkpointSeq),
@@ -387,6 +393,7 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// each way.
 	private func assertInitiatorMigrates(point: String) throws {
 		let freshAlice = try restoreAndVerify(point: point, side: "initiator")
+		recorder.freeze("alice")
 		let export = try freshAlice.migrationExport()
 
 		let archive = try SessionMigrator.mint(
@@ -403,6 +410,10 @@ class LegacyRowFixtureTests: XCTestCase {
 		_ = try bob.prepareToEncrypt(proposing: nil)
 		let bobFrame = try bob.encrypt(
 			appMessage: Data("\(point)-bob-to-migrated-alice".utf8))
+		recorder.frame(
+			from: "bob", to: "alice", api: "processIncoming",
+			bytes: bobFrame.cipherText,
+			expected: "\(point)-bob-to-migrated-alice")
 		let opened = try nativeAlice.processIncoming(bobFrame.cipherText)
 		guard case .decrypted(let decrypted) = opened else {
 			XCTFail("expected a decrypted application frame, got \(opened)")
@@ -413,6 +424,7 @@ class LegacyRowFixtureTests: XCTestCase {
 
 		_ = try nativeAlice.prepareToEncrypt()
 		let reply = try nativeAlice.encrypt(Data("\(point)-migrated-alice-to-bob".utf8))
+		recorder.freeze("bob")
 		let bobGot = try XCTUnwrap(bob.processIncoming(ciphertext: reply.frame))
 		XCTAssertEqual(
 			bobGot.applicationMessage?.appMessageData,
@@ -517,6 +529,7 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// initiator — mirrors `assertInitiatorMigrates` with the roles swapped.
 	private func assertAcceptorMigrates(point: String) throws {
 		let freshBob = try restoreAndVerify(point: point, side: "acceptor")
+		recorder.freeze("bob")
 		let export = try freshBob.migrationExport()
 		XCTAssertNotNil(
 			export.pqLeafCustody, "\(point): the acceptor's PQ custody should export")
@@ -534,6 +547,10 @@ class LegacyRowFixtureTests: XCTestCase {
 		_ = try alice.prepareToEncrypt(proposing: nil)
 		let aliceFrame = try alice.encrypt(
 			appMessage: Data("\(point)-alice-to-migrated-bob".utf8))
+		recorder.frame(
+			from: "alice", to: "bob", api: "processIncoming",
+			bytes: aliceFrame.cipherText,
+			expected: "\(point)-alice-to-migrated-bob")
 		let opened = try nativeBob.processIncoming(aliceFrame.cipherText)
 		guard case .decrypted(let decrypted) = opened else {
 			XCTFail("expected a decrypted application frame, got \(opened)")
@@ -544,6 +561,7 @@ class LegacyRowFixtureTests: XCTestCase {
 
 		_ = try nativeBob.prepareToEncrypt()
 		let reply = try nativeBob.encrypt(Data("\(point)-migrated-bob-to-alice".utf8))
+		recorder.freeze("alice")
 		let aliceGot = try XCTUnwrap(alice.processIncoming(ciphertext: reply.frame))
 		XCTAssertEqual(
 			aliceGot.applicationMessage?.appMessageData,
@@ -622,6 +640,7 @@ class LegacyRowFixtureTests: XCTestCase {
 			point: "p6-a3-responded-stalled", side: "initiator")
 		let freshBob = try restoreAndVerify(
 			point: "p6-a3-responded-stalled", side: "acceptor")
+		recorder.freeze("bob")
 		let export = try freshBob.migrationExport()
 		XCTAssertNotNil(
 			export.pendingSideBand, "bob's parked Welcome' should be in the export")
@@ -647,6 +666,7 @@ class LegacyRowFixtureTests: XCTestCase {
 			"native bob should still hold the parked Welcome' after migration")
 
 		// Discharge across engines: native bob (peer) offers, Rust alice (binder) commits.
+		recorder.freeze("alice")
 		let opened = try XCTUnwrap(try alice.openIncoming(blob: welcomePrimeSealed))
 		try alice.pqBootstrapBind(welcomeMsg: opened.frame)
 
@@ -742,6 +762,7 @@ class LegacyRowFixtureTests: XCTestCase {
 	func testP6InitiatorMigratedHealsA3WithRustAcceptor() throws {
 		let freshAlice = try restoreAndVerify(
 			point: "p6-a3-responded-stalled", side: "initiator")
+		recorder.freeze("alice")
 		let export = try freshAlice.migrationExport()
 
 		let archive = try SessionMigrator.mint(
@@ -759,11 +780,18 @@ class LegacyRowFixtureTests: XCTestCase {
 
 		// Native alice's `pqBootstrapJoin` unseals `inbound` itself, unlike the Rust-side
 		// `openIncoming` + `pqBootstrapBind` two-step.
+		recorder.frame(
+			from: "bob", to: "alice", api: "pqBootstrapJoin", bytes: sealedWelcomePrime,
+			expected: "joined")
 		_ = try nativeAlice.pqBootstrapJoin(sealedWelcomePrime)
 
 		// Discharge across engines: Rust bob (peer) offers, native alice (binder) commits.
 		_ = try bob.prepareToEncrypt(proposing: nil)
 		let bobUpdFrame = try bob.encrypt(appMessage: Data("p6h2-bob-upd".utf8))
+		recorder.frame(
+			from: "bob", to: "alice", api: "processIncoming",
+			bytes: bobUpdFrame.cipherText,
+			expected: "p6h2-bob-upd")
 		let aliceOpened = try nativeAlice.processIncoming(bobUpdFrame.cipherText)
 		guard case .decrypted(let aliceDecrypted) = aliceOpened else {
 			XCTFail("expected a decrypted application frame, got \(aliceOpened)")
@@ -775,6 +803,7 @@ class LegacyRowFixtureTests: XCTestCase {
 			alicePrepared.didCommit,
 			"native alice's discharge commit should fold bob's offered Upd")
 		let aliceCommitFrame = try nativeAlice.encrypt(Data("p6h2-alice-commit".utf8))
+		recorder.freeze("bob")
 		let bobGotCommit = try XCTUnwrap(
 			bob.processIncoming(ciphertext: aliceCommitFrame.frame))
 		XCTAssertEqual(
@@ -849,6 +878,7 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// A.3's full shape: KP' to Rust bob, his Welcome' back to native alice, then discharge.
 	func testP4InitiatorMigratedHealsA3WithRustAcceptor() throws {
 		let freshAlice = try restoreAndVerify(point: "p4-a3-stalled", side: "initiator")
+		recorder.freeze("alice")
 		let export = try freshAlice.migrationExport()
 		XCTAssertNotNil(
 			export.pendingSideBand, "alice's parked KP' leg should be in the export")
@@ -866,6 +896,7 @@ class LegacyRowFixtureTests: XCTestCase {
 			"native alice should still hold her parked KP' after migration")
 
 		let bob = try restoreAndVerify(point: "p4-a3-stalled", side: "acceptor")
+		recorder.freeze("bob")
 		let openedKp = try XCTUnwrap(try bob.openIncoming(blob: sealedKp))
 		try bob.pqBootstrapRespond(kpMsg: openedKp.frame)
 
@@ -961,6 +992,7 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// parked EK, Rust bob responds with the CT, and native binds it directly.
 	func testP5A4HealMigratesInitiatorToNative() throws {
 		let freshAlice = try restoreAndVerify(point: "p5-a4-stalled", side: "initiator")
+		recorder.freeze("alice")
 		let export = try freshAlice.migrationExport()
 		XCTAssertNotNil(
 			export.pendingSideBand, "alice's parked A.4 EK should be in the export")
@@ -980,6 +1012,7 @@ class LegacyRowFixtureTests: XCTestCase {
 		let sealedEk = try XCTUnwrap(
 			nativeAlice.pqPendingOutbound(),
 			"native alice should still hold the parked A.4 EK after migration")
+		recorder.freeze("bob")
 		let openedEk = try XCTUnwrap(try bob.openIncoming(blob: sealedEk))
 		try bob.pqRatchetRespond(ekMsg: openedEk.frame)
 
@@ -1078,6 +1111,8 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// committing round.
 	func testOwedBindCarriesAcrossTheExport() throws {
 		let pair = try RustSessionTestHelpers.bornDedicatedSessionPairAtDischarge()
+		recorder.session("alice", pair.alice)
+		recorder.session("bob", pair.bob)
 		_ = try pair.bob.prepareToEncrypt(proposing: nil)
 		let opener = try pair.bob.encrypt(appMessage: Data("ratchet-open".utf8))
 		_ = try pair.alice.processIncoming(ciphertext: opener.cipherText)
@@ -1088,6 +1123,7 @@ class LegacyRowFixtureTests: XCTestCase {
 		let openedCt = try XCTUnwrap(try pair.bob.openIncoming(blob: sealedCt))
 		try pair.bob.pqRatchetBind(ctMsg: openedCt.frame)
 
+		recorder.freeze("bob")
 		let export = try pair.bob.migrationExport()
 		XCTAssertNotNil(
 			export.owedBind, "bob's owed classical bind should be in the export")
@@ -1107,6 +1143,10 @@ class LegacyRowFixtureTests: XCTestCase {
 		_ = try pair.alice.prepareToEncrypt(proposing: nil)
 		let aliceUpdFrame = try pair.alice.encrypt(
 			appMessage: Data("owed-bind-alice-upd".utf8))
+		recorder.frame(
+			from: "alice", to: "bob", api: "processIncoming",
+			bytes: aliceUpdFrame.cipherText,
+			expected: "owed-bind-alice-upd")
 		let bobOpened = try nativeBob.processIncoming(aliceUpdFrame.cipherText)
 		guard case .decrypted(let bobDecrypted) = bobOpened else {
 			XCTFail("expected a decrypted application frame, got \(bobOpened)")
@@ -1116,6 +1156,7 @@ class LegacyRowFixtureTests: XCTestCase {
 		let bobPrepared = try nativeBob.prepareToEncrypt()
 		XCTAssertTrue(bobPrepared.didCommit, "the owed bind needs a committing round")
 		let bobCommitFrame = try nativeBob.encrypt(Data("owed-bind-bob-commit".utf8))
+		recorder.freeze("alice")
 		let aliceGotCommit = try XCTUnwrap(
 			pair.alice.processIncoming(ciphertext: bobCommitFrame.frame))
 		XCTAssertEqual(
@@ -1132,6 +1173,8 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// advances, and the dropped bind is silently lost rather than surfacing as an error.
 	func testBlankedOwedBindLosesTheBindSilently() throws {
 		let pair = try RustSessionTestHelpers.bornDedicatedSessionPairAtDischarge()
+		recorder.session("alice", pair.alice)
+		recorder.session("bob", pair.bob)
 		_ = try pair.bob.prepareToEncrypt(proposing: nil)
 		let opener = try pair.bob.encrypt(appMessage: Data("ratchet-open".utf8))
 		_ = try pair.alice.processIncoming(ciphertext: opener.cipherText)
@@ -1143,6 +1186,7 @@ class LegacyRowFixtureTests: XCTestCase {
 		try pair.bob.pqRatchetBind(ctMsg: openedCt.frame)
 		let pqEpochBefore = pair.alice.epochs().pqEpoch
 
+		recorder.freeze("bob")
 		var export = try pair.bob.migrationExport()
 		XCTAssertNotNil(export.owedBind)
 		export.owedBind = nil
@@ -1157,6 +1201,10 @@ class LegacyRowFixtureTests: XCTestCase {
 
 		_ = try pair.alice.prepareToEncrypt(proposing: nil)
 		let aliceUpdFrame = try pair.alice.encrypt(appMessage: Data("blank-owed-upd".utf8))
+		recorder.frame(
+			from: "alice", to: "bob", api: "processIncoming",
+			bytes: aliceUpdFrame.cipherText,
+			expected: "blank-owed-upd")
 		let bobOpened = try nativeBob.processIncoming(aliceUpdFrame.cipherText)
 		guard case .decrypted(let bobDecrypted) = bobOpened else {
 			XCTFail("expected a decrypted application frame, got \(bobOpened)")
@@ -1169,6 +1217,7 @@ class LegacyRowFixtureTests: XCTestCase {
 			"the classical fold succeeds on its own — nothing detects the missing PQ half"
 		)
 		let bobCommitFrame = try nativeBob.encrypt(Data("blank-owed-commit".utf8))
+		recorder.freeze("alice")
 		let aliceGotCommit = try XCTUnwrap(
 			pair.alice.processIncoming(ciphertext: bobCommitFrame.frame))
 		XCTAssertEqual(
@@ -1192,6 +1241,7 @@ class LegacyRowFixtureTests: XCTestCase {
 			point: "p6-a3-responded-stalled", side: "initiator")
 		let freshBob = try restoreAndVerify(
 			point: "p6-a3-responded-stalled", side: "acceptor")
+		recorder.freeze("bob")
 		var export = try freshBob.migrationExport()
 		export.pendingSideBand = nil
 
@@ -1211,6 +1261,9 @@ class LegacyRowFixtureTests: XCTestCase {
 			alice.pqPendingOutbound(sealing: .fresh),
 			"alice's own parked KP' should survive her own restore, independent of bob's"
 		)
+		recorder.frame(
+			from: "alice", to: "bob", api: "pqBootstrapRespond", bytes: sealedKp,
+			expected: "throws duplicateSideBand")
 		XCTAssertThrowsError(try nativeBob.pqBootstrapRespond(sealedKp)) { error in
 			XCTAssertEqual(error as? TwoMLSPQSession.TwoMLSError, .duplicateSideBand)
 		}
@@ -1232,6 +1285,7 @@ class LegacyRowFixtureTests: XCTestCase {
 			point: "p6-a3-responded-stalled", side: "initiator")
 		let freshBob = try restoreAndVerify(
 			point: "p6-a3-responded-stalled", side: "acceptor")
+		recorder.freeze("bob")
 		var export = try freshBob.migrationExport()
 		export.pqInflight = nil
 
@@ -1248,6 +1302,7 @@ class LegacyRowFixtureTests: XCTestCase {
 			nativeBob.pqPendingOutbound(),
 			"pendingSideBand alone (left untouched here) is what pqPendingOutbound reads"
 		)
+		recorder.freeze("alice")
 		let opened = try XCTUnwrap(try alice.openIncoming(blob: welcomePrimeSealed))
 		try alice.pqBootstrapBind(welcomeMsg: opened.frame)
 
@@ -1279,6 +1334,7 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// p6's acceptor whose send.pq is already founded and has no "start over" available.
 	func testBlankedPendingSideBandDoesNotBreakP4InitiatorHeal() throws {
 		let freshAlice = try restoreAndVerify(point: "p4-a3-stalled", side: "initiator")
+		recorder.freeze("alice")
 		var export = try freshAlice.migrationExport()
 		export.pendingSideBand = nil
 
@@ -1298,6 +1354,7 @@ class LegacyRowFixtureTests: XCTestCase {
 		let restarted = try nativeAlice.pqBootstrapBegin()
 
 		let bob = try restoreAndVerify(point: "p4-a3-stalled", side: "acceptor")
+		recorder.freeze("bob")
 		let openedKp = try XCTUnwrap(try bob.openIncoming(blob: restarted.frame))
 		try bob.pqBootstrapRespond(kpMsg: openedKp.frame)
 		let sealedWelcomePrime = try XCTUnwrap(bob.pqTakePendingOutbound())
@@ -1333,6 +1390,7 @@ class LegacyRowFixtureTests: XCTestCase {
 	/// joins and commits the discharge herself, never on the receiving end of that gate.
 	func testBlankedPqInflightDoesNotBreakP4InitiatorHeal() throws {
 		let freshAlice = try restoreAndVerify(point: "p4-a3-stalled", side: "initiator")
+		recorder.freeze("alice")
 		var export = try freshAlice.migrationExport()
 		export.pqInflight = nil
 
@@ -1350,6 +1408,7 @@ class LegacyRowFixtureTests: XCTestCase {
 		)
 
 		let bob = try restoreAndVerify(point: "p4-a3-stalled", side: "acceptor")
+		recorder.freeze("bob")
 		let openedKp = try XCTUnwrap(try bob.openIncoming(blob: sealedKp))
 		try bob.pqBootstrapRespond(kpMsg: openedKp.frame)
 		let sealedWelcomePrime = try XCTUnwrap(bob.pqTakePendingOutbound())
@@ -1385,4 +1444,9 @@ class LegacyRowFixtureTests: XCTestCase {
 @available(macOS 26, iOS 26, *)
 final class LegacyRowFixtureTestsV015: LegacyRowFixtureTests {
 	override class var fixtureVersion: String { "v0.15.0" }
+}
+
+@available(macOS 26, iOS 26, *)
+final class LegacyRowFixtureTestsV021: LegacyRowFixtureTests {
+	override class var fixtureVersion: String { "v0.21.0" }
 }

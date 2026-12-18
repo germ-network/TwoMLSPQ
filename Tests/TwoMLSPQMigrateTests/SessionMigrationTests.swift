@@ -25,10 +25,17 @@ final class SessionMigrationTests: XCTestCase {
 		for: .curve25519ChaCha)!
 	private let pqProvider = MLKEM768CipherSuiteProvider()
 
+	private var recorder: CorpusRecorder!
+
+	override func setUp() {
+		recorder = CorpusRecorder.start(self)
+	}
+
 	// MARK: AC1 — differential session migration (checkpoint kind)
 
 	func testMigratedSessionKeepsMessagingWithRustPeer() throws {
 		let pair = try establishedSessionPair()
+		recorder.freeze("alice")
 		let export = try pair.alice.migrationExport()
 
 		// Migrate alice to the native engine and restore her there.
@@ -43,6 +50,9 @@ final class SessionMigrationTests: XCTestCase {
 		// Rust bob → migrated alice: a fresh frame from the Rust peer decrypts.
 		try rustSay(pair.bob, "bob-to-migrated-alice")
 		let inbound = try XCTUnwrap(lastRustFrame)
+		recorder.frame(
+			from: "bob", to: "alice", api: "processIncoming", bytes: inbound,
+			expected: "bob-to-migrated-alice")
 		let opened = try nativeAlice.processIncoming(inbound)
 		guard case .decrypted(let decrypted) = opened else {
 			XCTFail("expected a decrypted application frame, got \(opened)")
@@ -53,6 +63,7 @@ final class SessionMigrationTests: XCTestCase {
 		// Migrated alice → Rust bob: her reply decrypts on the Rust peer.
 		_ = try nativeAlice.prepareToEncrypt()
 		let reply = try nativeAlice.encrypt(Data("migrated-alice-to-bob".utf8))
+		recorder.freeze("bob")
 		let bobGot = try XCTUnwrap(pair.bob.processIncoming(ciphertext: reply.frame))
 		XCTAssertEqual(
 			bobGot.applicationMessage?.appMessageData,
@@ -63,6 +74,7 @@ final class SessionMigrationTests: XCTestCase {
 
 	func testMintedCoreAndCheckpointReconcile() throws {
 		let pair = try establishedSessionPair()
+		recorder.freeze("alice")
 		let export = try pair.alice.migrationExport()
 
 		// Mint both kinds from the ONE export (a core omits the PQ trees; the
@@ -83,6 +95,9 @@ final class SessionMigrationTests: XCTestCase {
 		// The reconciled session messages in both directions with the Rust peer.
 		try rustSay(pair.bob, "bob-to-reconciled")
 		let inbound = try XCTUnwrap(lastRustFrame)
+		recorder.frame(
+			from: "bob", to: "alice", api: "processIncoming", bytes: inbound,
+			expected: "bob-to-reconciled")
 		guard case .decrypted(let decrypted) = try nativeAlice.processIncoming(inbound)
 		else {
 			XCTFail("expected a decrypted application frame")
@@ -92,6 +107,7 @@ final class SessionMigrationTests: XCTestCase {
 
 		_ = try nativeAlice.prepareToEncrypt()
 		let reply = try nativeAlice.encrypt(Data("reconciled-to-bob".utf8))
+		recorder.freeze("bob")
 		let bobGot = try XCTUnwrap(pair.bob.processIncoming(ciphertext: reply.frame))
 		XCTAssertEqual(
 			bobGot.applicationMessage?.appMessageData, Data("reconciled-to-bob".utf8))
@@ -101,6 +117,7 @@ final class SessionMigrationTests: XCTestCase {
 
 	func testPerturbedExportFailsLoudly() throws {
 		let pair = try establishedSessionPair()
+		recorder.freeze("alice")
 		var export = try pair.alice.migrationExport()
 
 		// Flip one byte of the signing secret: the mint's derive-check must
@@ -202,6 +219,8 @@ final class SessionMigrationTests: XCTestCase {
 		// processed a peer frame (and the export's send ratchets are live).
 		try rustSay(aliceSession, "confirm-a", deliverTo: bobSession)
 		try rustSay(bobSession, "confirm-b", deliverTo: aliceSession)
+		recorder.session("alice", aliceSession)
+		recorder.session("bob", bobSession)
 		return (aliceSession, bobSession)
 	}
 

@@ -1,0 +1,5 @@
+{
+  "bindingContractVersion" : "36",
+  "generatorCommit" : "41d4a2c",
+  "shapes" : "anchor-invitation: last-resort, unspent. card-invitation: single-use, unspent. card-spent-invitation: the card after receive (identity is nil)."
+}

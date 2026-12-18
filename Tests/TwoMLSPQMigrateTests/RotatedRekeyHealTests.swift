@@ -25,6 +25,11 @@ final class RotatedRekeyHealTests: XCTestCase {
 	private let classicalProvider = SwiftCryptoProvider().cipherSuiteProvider(
 		for: .curve25519ChaCha)!
 	private let pqProvider = MLKEM768CipherSuiteProvider()
+	private var recorder: CorpusRecorder!
+
+	override func setUp() {
+		recorder = CorpusRecorder.start(self)
+	}
 
 	// MARK: - HEAL: B folds A's rotation, then heals A's stuck A.5 across engines
 
@@ -33,6 +38,8 @@ final class RotatedRekeyHealTests: XCTestCase {
 
 		// Snapshot bob before he learns of alice's rotation, for the stale-history check
 		// below.
+		recorder.snapshot("bob", as: "bob-early")
+		recorder.snapshot("alice", as: "alice-early")
 		let earlyBobExport = try bob.migrationExport()
 		// Alice's original PQ key, before rotation swaps her whole identity (classical and
 		// PQ together) to the new principal's. Her send-PQ leaf presents it until bob's
@@ -71,6 +78,7 @@ final class RotatedRekeyHealTests: XCTestCase {
 
 		// Migrate bob to native after he folded the rotation, so his AS history
 		// (`authTheirs`) already carries alice's handoff.
+		recorder.freeze("bob")
 		let lateBobExport = try bob.migrationExport()
 		let lateArchive = try SessionMigrator.mint(
 			kind: .checkpoint, from: lateBobExport,
@@ -84,6 +92,9 @@ final class RotatedRekeyHealTests: XCTestCase {
 		// the session self-drives; there is no host-callable "begin".
 		_ = try alice.prepareToEncrypt(proposing: nil)
 		let opener = try alice.encrypt(appMessage: Data("open-a5".utf8))
+		recorder.frame(
+			from: "alice", to: "bob", api: "processIncoming", bytes: opener.cipherText,
+			expected: "open-a5")
 		let bobOpenerResult = try nativeBob.processIncoming(opener.cipherText)
 		guard case .decrypted(let openerDecrypted) = bobOpenerResult else {
 			XCTFail("expected a decrypted application frame, got \(bobOpenerResult)")
@@ -96,12 +107,18 @@ final class RotatedRekeyHealTests: XCTestCase {
 		// Upd' leg.
 		XCTAssertTrue(alice.myPqTurn(), "alice must still hold the turn pre-discharge")
 		let firstFetch = try XCTUnwrap(alice.pqPendingOutbound(sealing: .stable))
+		recorder.frame(
+			from: "alice", to: "bob", api: "openIncoming", bytes: firstFetch,
+			expected: "pqSideBand.rekeyUpdate")
 		let classified = try nativeBob.openIncoming(firstFetch)
 		XCTAssertEqual(classified?.kind, .pqSideBand(.rekeyUpd))
 
 		// Model the app's resend policy: re-fetch (not reuse) before delivering — `.stable`
 		// sealing must hand out byte-identical bytes.
 		let secondFetch = try XCTUnwrap(alice.pqPendingOutbound(sealing: .stable))
+		recorder.frame(
+			from: "alice", to: "bob", api: "pqRekeyRespond", bytes: secondFetch,
+			expected: "rotatedCredential=rrh-alice-rotated")
 		XCTAssertEqual(
 			firstFetch, secondFetch,
 			"a resend after a simulated loss must be byte-identical")
@@ -152,6 +169,7 @@ final class RotatedRekeyHealTests: XCTestCase {
 		XCTAssertEqual(sideBandResult.rotatedCredential, newAliceId.bytes)
 
 		// Alice applies the Commit', leaves rekey-initiated, and owes the classical bind.
+		recorder.freeze("alice")
 		try alice.pqRekeyApply(msg: sideBandResult.frame)
 
 		// Bind discharge: native bob offers an Upd, alice (the binder) folds + commits.
@@ -240,6 +258,7 @@ final class RotatedRekeyHealTests: XCTestCase {
 		try RustSessionTestHelpers.committingRound(binder: bobSession, peer: aliceSession)
 		XCTAssertTrue(aliceSession.myPqTurn())
 
+		recorder.freeze("bob")
 		let bobExport = try bobSession.migrationExport()
 		let archive = try SessionMigrator.mint(
 			kind: .checkpoint, from: bobExport,
@@ -251,12 +270,18 @@ final class RotatedRekeyHealTests: XCTestCase {
 
 		_ = try aliceSession.prepareToEncrypt(proposing: nil)
 		let opener = try aliceSession.encrypt(appMessage: Data("open-a5".utf8))
+		recorder.frame(
+			from: "alice", to: "bob", api: "processIncoming", bytes: opener.cipherText,
+			expected: "open-a5")
 		let bobOpenerResult = try nativeBob.processIncoming(opener.cipherText)
 		guard case .decrypted = bobOpenerResult else {
 			XCTFail("expected a decrypted application frame, got \(bobOpenerResult)")
 			return
 		}
 		let parkedUpd = try XCTUnwrap(aliceSession.pqPendingOutbound(sealing: .stable))
+		recorder.frame(
+			from: "alice", to: "bob", api: "pqRekeyRespond", bytes: parkedUpd,
+			expected: "throws decryptionFailed")
 
 		// Respond throws `.decryptionFailed`: the framing signature doesn't verify against
 		// the leaf key bob's tree has on record (alice signed with her post-rotation key;
@@ -273,6 +298,7 @@ final class RotatedRekeyHealTests: XCTestCase {
 
 		_ = try nativeBob.prepareToEncrypt()
 		let bobFrame = try nativeBob.encrypt(Data("bob-still-healthy".utf8))
+		recorder.freeze("alice")
 		let aliceGot = try XCTUnwrap(
 			aliceSession.processIncoming(ciphertext: bobFrame.frame))
 		XCTAssertEqual(
@@ -303,10 +329,12 @@ final class RotatedRekeyHealTests: XCTestCase {
 	func testNativeBDefersItsReciprocalUntilRotatedAlicesOwnA5Lands() throws {
 		let (aliceSession, bobSession, newAliceId) = try rotatedBeforeBindPair()
 		XCTAssertTrue(bobSession.myPqTurn())
+		recorder.freeze("bob")
 		var nativeBob = try restoredNatively(bobSession)
 
 		_ = try nativeBob.prepareToEncrypt()
 		let bobOpener = try nativeBob.encrypt(Data("post-a3-opener".utf8))
+		recorder.freeze("alice")
 		_ = try aliceSession.processIncoming(ciphertext: bobOpener.frame)
 		XCTAssertEqual(
 			try aliceSession.openIncoming(
@@ -392,6 +420,7 @@ final class RotatedRekeyHealTests: XCTestCase {
 		try RustSessionTestHelpers.committingRound(binder: bob, peer: alice)
 		XCTAssertTrue(alice.myPqTurn())
 
+		recorder.freeze("bob")
 		let archive = try SessionMigrator.mint(
 			kind: .checkpoint, from: try bob.migrationExport(),
 			classicalProvider: classicalProvider, pqProvider: pqProvider
@@ -404,6 +433,7 @@ final class RotatedRekeyHealTests: XCTestCase {
 		let bobRotated = Data("rrh-bob-rotated".utf8)
 		_ = try nativeBob.prepareToEncrypt(rotating: bobRotated)
 		let bobOffer = try nativeBob.encrypt(Data("bob-rotate".utf8))
+		recorder.freeze("alice")
 		let aliceGot = try XCTUnwrap(alice.processIncoming(ciphertext: bobOffer.frame))
 		try alice.queueProposal(digest: try XCTUnwrap(aliceGot.proposal).digest)
 		XCTAssertTrue(try alice.prepareToEncrypt(proposing: nil).didCommit)
@@ -433,6 +463,7 @@ final class RotatedRekeyHealTests: XCTestCase {
 	/// plain-rotation twin of the born-dedicated I -> D announce.
 	func testMigratedRotatedOpenerAnnouncesItsIdToRustResponder() throws {
 		let (alice, bob) = try establishedNonDedicatedPair()
+		recorder.freeze("bob")
 		let archive = try SessionMigrator.mint(
 			kind: .checkpoint, from: try bob.migrationExport(),
 			classicalProvider: classicalProvider, pqProvider: pqProvider
@@ -446,6 +477,7 @@ final class RotatedRekeyHealTests: XCTestCase {
 		let c1 = Data("rrh-bob-c1".utf8)
 		_ = try nativeBob.prepareToEncrypt(rotating: c1)
 		let bobOffer = try nativeBob.encrypt(Data("bob-rotate".utf8))
+		recorder.freeze("alice")
 		let aliceGot = try XCTUnwrap(alice.processIncoming(ciphertext: bobOffer.frame))
 		try alice.queueProposal(digest: try XCTUnwrap(aliceGot.proposal).digest)
 		XCTAssertTrue(try alice.prepareToEncrypt(proposing: nil).didCommit)
@@ -585,6 +617,8 @@ final class RotatedRekeyHealTests: XCTestCase {
 		// auto-stages anything here — alice loses her turn inside this same discharge,
 		// before any auto-stage check runs on her own send.
 		try RustSessionTestHelpers.committingRound(binder: aliceSession, peer: bobSession)
+		recorder.session("alice", aliceSession)
+		recorder.session("bob", bobSession)
 		return (aliceSession, bobSession, newAliceId)
 	}
 
@@ -595,6 +629,7 @@ final class RotatedRekeyHealTests: XCTestCase {
 		to alice: TwoMLSPQBinding.TwoMlsPqSession
 	) throws {
 		let ek = try XCTUnwrap(nativeBob.pqPendingOutbound())
+		recorder.freeze("alice")
 		try alice.pqRatchetRespond(ekMsg: ek)
 		_ = try nativeBob.pqRatchetBind(try XCTUnwrap(alice.pqTakePendingOutbound()))
 		_ = try alice.prepareToEncrypt(proposing: nil)
@@ -726,6 +761,8 @@ final class RotatedRekeyHealTests: XCTestCase {
 		XCTAssertTrue(aliceSession.isFullyEstablished())
 		XCTAssertTrue(bobSession.isFullyEstablished())
 
+		recorder.session("alice", aliceSession)
+		recorder.session("bob", bobSession)
 		return (aliceSession, bobSession)
 	}
 }

@@ -18,12 +18,18 @@ final class NonDedicatedEarlyExportTests: XCTestCase {
 	private let classicalProvider = SwiftCryptoProvider().cipherSuiteProvider(
 		for: .curve25519ChaCha)!
 	private let pqProvider = MLKEM768CipherSuiteProvider()
+	private var recorder: CorpusRecorder!
+
+	override func setUp() {
+		recorder = CorpusRecorder.start(self)
+	}
 
 	func testMigratedAcceptorsFirstFrameEstablishesRustInitiator() throws {
 		let (aliceSession, bobSession) = try establishNonDedicatedPair()
 
 		// Export bob BEFORE alice has processed anything from him: he never drained
 		// `pendingOutbound()`, and alice has not yet joined Group_B.
+		recorder.freeze("bob")
 		let export = try bobSession.migrationExport()
 		XCTAssertNil(export.pqLeafCustody, "a non-dedicated acceptor carries no PQ custody")
 		XCTAssertNotNil(
@@ -45,6 +51,7 @@ final class NonDedicatedEarlyExportTests: XCTestCase {
 		// the app message in the same call.
 		_ = try nativeBob.prepareToEncrypt()
 		let firstFrame = try nativeBob.encrypt(Data("bob-first".utf8))
+		recorder.freeze("alice")
 		let aliceResult = try XCTUnwrap(
 			aliceSession.processIncoming(ciphertext: firstFrame.frame))
 		XCTAssertEqual(
@@ -87,6 +94,7 @@ final class NonDedicatedEarlyExportTests: XCTestCase {
 	/// decrypting.
 	func testNilJoinedWelcomeDigestBreaksTheReStapleDedup() throws {
 		let (aliceSession, bobSession) = try establishNonDedicatedPair()
+		recorder.freeze("bob")
 		var export = try bobSession.migrationExport()
 		export.joinedWelcomeDigest = nil
 
@@ -102,6 +110,7 @@ final class NonDedicatedEarlyExportTests: XCTestCase {
 		// consults bob's `joinedWelcomeDigest` (that guards HIS reads of HER re-staples).
 		_ = try nativeBob.prepareToEncrypt()
 		let firstFrame = try nativeBob.encrypt(Data("bob-first".utf8))
+		recorder.freeze("alice")
 		_ = try XCTUnwrap(aliceSession.processIncoming(ciphertext: firstFrame.frame))
 
 		// Alice's first ordinary frame re-staples her own birth welcome (Welcome_A) — with
@@ -147,6 +156,8 @@ final class NonDedicatedEarlyExportTests: XCTestCase {
 			welcome: welcome, theirClassicalKeyPackage: aliceKP,
 			bootstrapKpCommitment: commitment, spawnToken: Data("nd-spawn".utf8),
 			newClientId: nil, expectedRemote: nil, expectedAppBinding: nil)
+		recorder.session("alice", aliceSession)
+		recorder.session("bob", bobSession)
 		return (aliceSession, bobSession)
 	}
 }

@@ -2136,4 +2136,87 @@ mod tests {
         assert!(assert_some!(export.recv_group).pq.is_some());
         assert!(export.pq_leaf_custody.is_none());
     }
+
+    /// Writes the five states the tests above build, as the bytes `restore` reads, into
+    /// `$TWOMLSPQ_RECORD_RUST_CORPUS/<state>/{checkpoint,core}.bin`.
+    #[cfg(feature = "cryptokit")]
+    #[test]
+    #[ignore = "writes fixtures"]
+    fn capture_rust_migration_fixtures() {
+        use super::super::archive::{encode_checkpoint, encode_core};
+
+        let dir = std::path::PathBuf::from(
+            std::env::var("TWOMLSPQ_RECORD_RUST_CORPUS").expect("TWOMLSPQ_RECORD_RUST_CORPUS"),
+        );
+        let write = |name: &str, session: &super::TwoMlsPqSession| {
+            let mut inner = session.lock();
+            let checkpoint = assert_ok!(encode_checkpoint(&mut inner));
+            let core = assert_ok!(encode_core(&mut inner));
+            let state = dir.join(name);
+            std::fs::create_dir_all(&state).unwrap();
+            std::fs::write(state.join("checkpoint.bin"), checkpoint).unwrap();
+            std::fs::write(state.join("core.bin"), core).unwrap();
+        };
+
+        let (alice, bob) = establish_confirmed_sessions();
+        write("established-initiator", &alice);
+        write("established-acceptor", &bob);
+
+        let alice = make_client();
+        let bob = make_client();
+        let session = assert_ok!(super::TwoMlsPqSession::initiate(
+            alice,
+            make_combiner_kp(&bob),
+            None
+        ));
+        write("bare-initiator", &session);
+
+        let alice = make_client();
+        let bob = make_client();
+        let session = assert_ok!(super::TwoMlsPqSession::initiate(
+            std::sync::Arc::clone(&alice),
+            make_combiner_kp(&bob),
+            None
+        ));
+        assert_ok!(alice.generate_key_package(crate::MlsCipherSuite::x25519_chacha()));
+        assert_ok!(session.set_initial_app_payload(b"host-signed-establishment".to_vec()));
+        assert_ok!(session.prepare_to_encrypt(None));
+        assert_ok!(session.encrypt(b"hello-before-establishment".to_vec()));
+        write("initiator-with-payload", &session);
+
+        let alice = make_client();
+        let bob = make_client();
+        let session = assert_ok!(super::TwoMlsPqSession::initiate(
+            alice,
+            make_combiner_kp(&bob),
+            None
+        ));
+        assert_ok!(session.set_initial_return_key_package(b"bare-classical-kp".to_vec()));
+        write("initial-return-kp-impossible", &session);
+
+        let alice = make_client();
+        let bob = make_client();
+        let alice_kp = make_classical_kp(&alice);
+        let bob_inv = assert_ok!(crate::key_packages::TwoMlsPqInvitation::restore(
+            assert_ok!(bob.generate_invitation(true))
+        ));
+        let alice_s = assert_ok!(super::TwoMlsPqSession::initiate(
+            std::sync::Arc::clone(&alice),
+            bob_inv.combiner_key_package(),
+            None
+        ));
+        let commitment = commitment_of(&alice_s);
+        let opened =
+            assert_ok!(bob_inv.open_establishment(assert_some!(alice_s.pending_outbound())));
+        let bob_s = assert_ok!(bob_inv.receive(
+            assert_some!(opened.welcome),
+            alice_kp,
+            commitment,
+            b"tok".to_vec(),
+            None,
+            None,
+            None,
+        ));
+        write("acceptor-pre-bootstrap", &bob_s);
+    }
 }

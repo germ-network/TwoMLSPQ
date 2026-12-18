@@ -19,6 +19,11 @@ final class MintCoverageTests: XCTestCase {
 	private let classicalProvider = SwiftCryptoProvider().cipherSuiteProvider(
 		for: .curve25519ChaCha)!
 	private let pqProvider = MLKEM768CipherSuiteProvider()
+	private var recorder: CorpusRecorder!
+
+	override func setUp() {
+		recorder = CorpusRecorder.start(self)
+	}
 
 	// MARK: - 1. Pre-establishment initiator
 
@@ -40,6 +45,8 @@ final class MintCoverageTests: XCTestCase {
 		// ordering in `PQSession.swift`'s `createTwoMLSGroup`.
 		_ = try alice.generateKeyPackage(suite: .init(value: 0x0003))
 		try aliceSession.setInitialAppPayload(payload: Data("mc-host-signed".utf8))
+		recorder.session("alice", aliceSession)
+		recorder.freeze("alice")
 
 		let export = try aliceSession.migrationExport()
 		XCTAssertNil(
@@ -108,6 +115,8 @@ final class MintCoverageTests: XCTestCase {
 		let newAliceId = TwoMLSPQBinding.ClientId(bytes: Data("mc-card-alice-rotated".utf8))
 		_ = try aliceSession.prepareToEncrypt(proposing: newAliceId)
 		_ = try aliceSession.encrypt(appMessage: Data("mc-rotate".utf8))
+		recorder.session("alice", aliceSession)
+		recorder.freeze("alice")
 
 		let export = try aliceSession.migrationExport()
 		XCTAssertNotNil(export.bootstrapKpSecret, "A.3 is still outstanding")
@@ -136,6 +145,7 @@ final class MintCoverageTests: XCTestCase {
 			_ = try alice.encrypt(appMessage: Data("mc-4cand-msg-\(n)".utf8))
 		}
 
+		recorder.freeze("alice")
 		let export = try alice.migrationExport()
 		XCTAssertGreaterThanOrEqual(
 			export.leafKeys.recvClassical.pending.count, 4,
@@ -163,6 +173,7 @@ final class MintCoverageTests: XCTestCase {
 			_ = try alice.encrypt(appMessage: Data("mc-window-\(n)".utf8))
 		}
 
+		recorder.freeze("alice")
 		let export = try alice.migrationExport()
 		let window = try XCTUnwrap(
 			export.deployedState?.ownOffers,
@@ -187,6 +198,7 @@ final class MintCoverageTests: XCTestCase {
 		let (alice, _) = try establishCardPair()
 		_ = try alice.prepareToEncrypt(proposing: nil)
 
+		recorder.freeze("alice")
 		let export = try alice.migrationExport()
 		XCTAssertFalse(
 			export.stagedUpdates.isEmpty, "the outstanding prepare stages an Upd")
@@ -210,6 +222,7 @@ final class MintCoverageTests: XCTestCase {
 	/// rather than reject it.
 	func testPqWedgedExportMintsAndRestores() throws {
 		let (alice, _) = try establishCardPair()
+		recorder.freeze("alice")
 		var export = try alice.migrationExport()
 		var deployed =
 			export.deployedState
@@ -289,6 +302,7 @@ final class MintCoverageTests: XCTestCase {
 			if !delivered { break }
 		}
 
+		recorder.freeze("alice")
 		let export = try alice.migrationExport()
 		let deployed = try XCTUnwrap(export.deployedState)
 		XCTAssertTrue(
@@ -316,6 +330,7 @@ final class MintCoverageTests: XCTestCase {
 	func testPreA3AcceptorExportsEmptySendPqAndAnswersA3Natively() throws {
 		let (alice, bob) = try establishConfirmedNonDedicatedPair()
 
+		recorder.freeze("bob")
 		let export = try bob.migrationExport()
 		XCTAssertNil(export.leafKeys.sendPq.current)
 		XCTAssertTrue(export.leafKeys.sendPq.pending.isEmpty)
@@ -330,7 +345,11 @@ final class MintCoverageTests: XCTestCase {
 		XCTAssertFalse(nativeBob.isFullyEstablished)
 
 		let kp = try alice.pqBootstrapBegin(rotating: nil)
+		recorder.frame(
+			from: "alice", to: "bob", api: "pqBootstrapRespond", bytes: kp,
+			expected: "welcomePrime")
 		let welcomePrime = try nativeBob.pqBootstrapRespond(kp).frame
+		recorder.freeze("alice")
 		XCTAssertTrue(nativeBob.isFullyEstablished)
 		let opened = try XCTUnwrap(try alice.openIncoming(blob: welcomePrime))
 		try alice.pqBootstrapBind(welcomeMsg: opened.frame)
@@ -404,6 +423,8 @@ final class MintCoverageTests: XCTestCase {
 		let confirmB = try bobSession.encrypt(appMessage: Data("confirm-b".utf8))
 		_ = try aliceSession.processIncoming(ciphertext: confirmB.cipherText)
 
+		recorder.session("alice", aliceSession)
+		recorder.session("bob", bobSession)
 		return (aliceSession, bobSession)
 	}
 
@@ -490,6 +511,8 @@ final class MintCoverageTests: XCTestCase {
 		try RustSessionTestHelpers.rustSay(bobSession, "mc-pq-app", deliverTo: aliceSession)
 		try RustSessionTestHelpers.rustSay(
 			aliceSession, "mc-pq-app-2", deliverTo: bobSession)
+		recorder.session("alice", aliceSession)
+		recorder.session("bob", bobSession)
 		return (aliceSession, bobSession)
 	}
 }

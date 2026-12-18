@@ -1,0 +1,761 @@
+{
+ "bindingContractVersion": 36,
+ "invitations": {
+  "v0.15.0": [
+   "anchor-invitation.json",
+   "card-invitation.json"
+  ],
+  "v0.16.0": [
+   "anchor-invitation.json",
+   "card-invitation.json"
+  ],
+  "v0.21.0": [
+   "anchor-invitation.json",
+   "card-invitation.json",
+   "card-spent-invitation.json"
+  ]
+ },
+ "points": [
+  "p1-bob-sent-unfolded",
+  "p2-converged",
+  "p3-steady",
+  "p4-a3-stalled",
+  "p5-a4-stalled",
+  "p6-a3-responded-stalled"
+ ],
+ "rustMigration": [
+  "acceptor-pre-bootstrap",
+  "bare-initiator",
+  "established-acceptor",
+  "established-initiator",
+  "initial-return-kp-impossible",
+  "initiator-with-payload"
+ ],
+ "scenarios": [
+  {
+   "path": "BornDedicatedMigrationTests/testFlippedPQLeafCustodySigningKeyThrowsArchiveInvalid",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "BornDedicatedMigrationTests/testInstalledButUnfoldedBobExportNowSucceeds",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "BornDedicatedMigrationTests/testMigratedAcceptorRatchetsA4UntilRustFoldsItsCatchUp",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "BornDedicatedMigrationTests/testMigratedAcceptorSignsWithCustodiedPQKeyDuringA5Rekey",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "BornDedicatedMigrationTests/testMigratedBornDedicatedAcceptorKeepsMessagingAndCommittingWithRustPeer",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "BornDedicatedMigrationTests/testNilPQLeafCustodyNoLongerBreaksTheMint",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "BornDedicatedMigrationTests/testPreInstallBobExportNowSucceeds",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "DeployedStateMigrationTests/testBornDedicatedFramedIdentityCatchupDropsTheRealSameIdCandidateOffer",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "DeployedStateMigrationTests/testBornDedicatedFramedSameIdCandidateWinsOverARealIdentityCatchup",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "DeployedStateMigrationTests/testBornDedicatedMixedIdentityAndCandidateOffersPreferTheIdentityKey",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "DeployedStateMigrationTests/testBornDedicatedRepeatedSameIdCandidateFramesCollapseToOnePendingEntry",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "DeployedStateMigrationTests/testOwnOfferWindowKeepsSameIdCandidateOfferPastAPlainRefresh",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "DeployedStateMigrationTests/testOwnOfferWindowLetsBobFoldAnOlderOfferAfterAliceMigrates",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "DeployedStateMigrationTests/testRotateBeforeBindWedgeDropsAtImportAndSelfDrivesTheCatchUp",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "DeployedStateMigrationTests/testStaleFramedEntrySurvivesExportHarmlessly",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "DeployedStateMigrationTests/testTwoRotationsEachPQGroupCurrentIsItsPresentedKey",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "InvitationMigrationTests/testMigratedInvitationOpensSameEnvelope",
+   "rows": {
+    "invitation": "invitation"
+   }
+  },
+  {
+   "path": "InvitationMigrationTests/testPerturbedSecretIsRejectedAtMint",
+   "rows": {
+    "invitation": "invitation"
+   }
+  },
+  {
+   "path": "InvitationMigrationTests/testRoutingTablesSurviveMigration",
+   "rows": {
+    "bob": "invitation"
+   }
+  },
+  {
+   "path": "InvitationMigrationTests/testSpentSingleUseMigratesToIdentityNilArchive",
+   "rows": {
+    "bob": "invitation"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testBlankedOwedBindLosesTheBindSilently",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testBlankedPendingSideBandBreaksP6AcceptorHeal",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testBlankedPendingSideBandDoesNotBreakP4InitiatorHeal",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testBlankedPqInflightBreaksP6AcceptorHealAtTheBindApply",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testBlankedPqInflightDoesNotBreakP4InitiatorHeal",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testOwedBindCarriesAcrossTheExport",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP1AcceptorExportNowSucceeds",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP1InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP2AcceptorMigratesAndMessagesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP2InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP3AcceptorMigratesAndMessagesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP3InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP4AcceptorMigratesAndMessagesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP4InitiatorMigratedHealsA3WithRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP4InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP5A4HealMigratesInitiatorToNative",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP5AcceptorMigratesAndMessagesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP5InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP6AcceptorMigratedHealsA3WithRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP6AcceptorMigratesAndMessagesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP6InitiatorMigratedHealsA3WithRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTests/testP6InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testBlankedOwedBindLosesTheBindSilently",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testBlankedPendingSideBandBreaksP6AcceptorHeal",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testBlankedPendingSideBandDoesNotBreakP4InitiatorHeal",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testBlankedPqInflightBreaksP6AcceptorHealAtTheBindApply",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testBlankedPqInflightDoesNotBreakP4InitiatorHeal",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testOwedBindCarriesAcrossTheExport",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP1AcceptorExportNowSucceeds",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP1InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP2AcceptorMigratesAndMessagesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP2InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP3AcceptorMigratesAndMessagesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP3InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP4AcceptorMigratesAndMessagesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP4InitiatorMigratedHealsA3WithRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP4InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP5A4HealMigratesInitiatorToNative",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP5AcceptorMigratesAndMessagesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP5InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP6AcceptorMigratedHealsA3WithRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP6AcceptorMigratesAndMessagesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP6InitiatorMigratedHealsA3WithRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV015/testP6InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testBlankedOwedBindLosesTheBindSilently",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testBlankedPendingSideBandBreaksP6AcceptorHeal",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testBlankedPendingSideBandDoesNotBreakP4InitiatorHeal",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testBlankedPqInflightBreaksP6AcceptorHealAtTheBindApply",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testBlankedPqInflightDoesNotBreakP4InitiatorHeal",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testOwedBindCarriesAcrossTheExport",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP1AcceptorExportNowSucceeds",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP1InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP2AcceptorMigratesAndMessagesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP2InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP3AcceptorMigratesAndMessagesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP3InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP4AcceptorMigratesAndMessagesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP4InitiatorMigratedHealsA3WithRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP4InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP5A4HealMigratesInitiatorToNative",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP5AcceptorMigratesAndMessagesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP5InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP6AcceptorMigratedHealsA3WithRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP6AcceptorMigratesAndMessagesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP6InitiatorMigratedHealsA3WithRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "LegacyRowFixtureTestsV021/testP6InitiatorMigratesAndMessagesRustAcceptor",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "MintCoverageTests/testCardInitiatorRotatedWhileStalledAtA3",
+   "rows": {
+    "alice": "session"
+   }
+  },
+  {
+   "path": "MintCoverageTests/testFourCandidateExportMintsAndRestores",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "MintCoverageTests/testMidPrepareExportMintsAndRestores",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "MintCoverageTests/testOwnOfferWindowOver64EntriesMintsAndRestores",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "MintCoverageTests/testPqWedgedExportMintsAndRestores",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "MintCoverageTests/testPreA3AcceptorExportsEmptySendPqAndAnswersA3Natively",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "MintCoverageTests/testPreEstablishmentInitiatorWithPayloadMintsAndRestores",
+   "rows": {
+    "alice": "session"
+   }
+  },
+  {
+   "path": "MintCoverageTests/testRecvPqNoCustodyExportMintsAndRestores",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "NonDedicatedEarlyExportTests/testMigratedAcceptorsFirstFrameEstablishesRustInitiator",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "NonDedicatedEarlyExportTests/testNilJoinedWelcomeDigestBreaksTheReStapleDedup",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "RotatedRekeyHealTests/testMigratedNativeResponderCarriesItsRotatedIdToRust",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "RotatedRekeyHealTests/testMigratedRotatedOpenerAnnouncesItsIdToRustResponder",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "RotatedRekeyHealTests/testNativeBDefersItsReciprocalUntilRotatedAlicesOwnA5Lands",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "RotatedRekeyHealTests/testNativeBHealsRotatedRustAsStuckA5Rekey",
+   "rows": {
+    "alice": "session",
+    "alice-early": "session",
+    "bob": "session",
+    "bob-early": "session"
+   }
+  },
+  {
+   "path": "RotatedRekeyHealTests/testNativeBNeverHealsRotationBeforeA3Bind",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "SessionMigrationTests/testMigratedSessionKeepsMessagingWithRustPeer",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "SessionMigrationTests/testMintedCoreAndCheckpointReconcile",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  },
+  {
+   "path": "SessionMigrationTests/testPerturbedExportFailsLoudly",
+   "rows": {
+    "alice": "session",
+    "bob": "session"
+   }
+  }
+ ],
+ "stale": "stale-checkpoint"
+}

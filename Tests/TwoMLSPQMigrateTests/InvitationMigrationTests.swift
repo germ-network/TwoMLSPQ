@@ -22,6 +22,11 @@ final class InvitationMigrationTests: XCTestCase {
 	private let classicalProvider = SwiftCryptoProvider().cipherSuiteProvider(
 		for: .curve25519ChaCha)!
 	private let pqProvider = MLKEM768CipherSuiteProvider()
+	private var recorder: CorpusRecorder!
+
+	override func setUp() {
+		recorder = CorpusRecorder.start(self)
+	}
 
 	private func rustInvitation(clientId: Data, lastResort: Bool) throws -> (
 		base: TwoMLSPQBinding.TwoMlsPqInvitation,
@@ -30,6 +35,8 @@ final class InvitationMigrationTests: XCTestCase {
 		let principal = try TwoMLSPQBinding.TwoMlsPqPrincipal(clientId: clientId)
 		let archive = try principal.generateInvitation(lastResort: lastResort)
 		let base = try TwoMLSPQBinding.TwoMlsPqInvitation.restore(archive: archive)
+		recorder.invitation("invitation", base)
+		recorder.freeze("invitation")
 		return (base, try base.migrationExport())
 	}
 
@@ -62,6 +69,9 @@ final class InvitationMigrationTests: XCTestCase {
 		blob.append(sealed.kemOutput)
 		blob.append(sealed.ciphertext)
 
+		recorder.frame(
+			from: "peer", to: "invitation", api: "openInitial", bytes: blob,
+			expected: "establishment appPayload=differential payload")
 		let rustOpened = try rustInvitation.openInitial(blob: blob)
 
 		let nativeArchive = try InvitationMigrator.mintArchive(from: export)
@@ -100,6 +110,7 @@ final class InvitationMigrationTests: XCTestCase {
 		// that spends it), then migrate: `identity == nil`, and the restored native
 		// invitation fails `openInitial` cleanly (`.invitationSpent`-equivalent).
 		let round = try establishedInvitation(lastResort: false)
+		recorder.freeze("bob")
 		let export = try round.base.migrationExport()
 		XCTAssertNil(export.identity)
 
@@ -121,6 +132,7 @@ final class InvitationMigrationTests: XCTestCase {
 		// bootstrap/consumed all populate. The restored native invitation must resolve
 		// the same receive-group classical ids.
 		let round = try establishedInvitation(lastResort: true)
+		recorder.freeze("bob")
 		let export = try round.base.migrationExport()
 
 		XCTAssertEqual(export.consumedRemotes.count, 1)
@@ -215,6 +227,11 @@ final class InvitationMigrationTests: XCTestCase {
 			bootstrapKpCommitment: commitment, spawnToken: spawnToken,
 			newClientId: nil, expectedRemote: nil, expectedAppBinding: nil)
 		let groups = try XCTUnwrap(bobSession.receiveGroupId())
+		recorder.invitation("bob", bob)
+		recorder.note("spawnToken", spawnToken)
+		recorder.note("welcome", welcome)
+		recorder.note("bootstrapKPFrame", kpFrame)
+		recorder.note("receiveGroupId", groups.classical.bytes)
 		return Establishment(
 			base: bob, spawnToken: spawnToken, welcome: welcome,
 			bootstrapKPFrame: kpFrame, receiveGroupID: groups.classical.bytes)

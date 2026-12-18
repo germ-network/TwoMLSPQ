@@ -1,0 +1,23 @@
+{
+  "bindingContractVersion" : 36,
+  "freezeStep" : {
+    "alice" : 3,
+    "bob" : 0
+  },
+  "kind" : {
+    "alice" : "session",
+    "alice-early" : "session",
+    "bob" : "session",
+    "bob-early" : "session"
+  },
+  "notes" : {
+
+  },
+  "sendGroupId" : {
+    "alice" : "U1ukyDOUI76427036+OrOg3\/fKNWoGg0qGx1SUwU8Ls=",
+    "alice-early" : "U1ukyDOUI76427036+OrOg3\/fKNWoGg0qGx1SUwU8Ls=",
+    "bob" : "pHx7WlESFLx0lHcw6+T\/PYFmZdWcSYeG9BHJKJisX9o=",
+    "bob-early" : "pHx7WlESFLx0lHcw6+T\/PYFmZdWcSYeG9BHJKJisX9o="
+  },
+  "steps" : 3
+}

@@ -23,11 +23,23 @@ final class BornDedicatedMigrationTests: XCTestCase {
 	private let classicalProvider = SwiftCryptoProvider().cipherSuiteProvider(
 		for: .curve25519ChaCha)!
 	private let pqProvider = MLKEM768CipherSuiteProvider()
+	private var recorder: CorpusRecorder!
+
+	override func setUp() {
+		recorder = CorpusRecorder.start(self)
+	}
+
+	private func register(_ pair: BornDedicatedPair) {
+		recorder.session("alice", pair.alice)
+		recorder.session("bob", pair.bob)
+	}
 
 	// MARK: - Migrate the born-dedicated ACCEPTOR to native; Rust initiator stays live
 
 	func testMigratedBornDedicatedAcceptorKeepsMessagingAndCommittingWithRustPeer() throws {
 		let pair = try RustSessionTestHelpers.bornDedicatedSessionPair()
+		register(pair)
+		recorder.freeze("bob")
 		let export = try pair.bob.migrationExport()
 		XCTAssertNotNil(export.pqLeafCustody, "the recv-PQ leaf never catches up in Rust")
 		XCTAssertEqual(export.pqLeafCustody?.clientId, pair.invitationId)
@@ -109,6 +121,8 @@ final class BornDedicatedMigrationTests: XCTestCase {
 		// sent since the A.3 bind discharge, so `pqRekeyBegin`'s clean-slate precondition
 		// holds without draining anything (a drain would pass the PQ turn away).
 		let pair = try RustSessionTestHelpers.bornDedicatedSessionPairAtDischarge()
+		register(pair)
+		recorder.freeze("bob")
 		let export = try pair.bob.migrationExport()
 		let archive = try SessionMigrator.mint(
 			kind: .checkpoint, from: export,
@@ -126,6 +140,7 @@ final class BornDedicatedMigrationTests: XCTestCase {
 		let begin = try nativeBob.pqRekeyBegin()
 
 		// Rust alice (committer) folds it into an includePath commit on her send-PQ group.
+		recorder.freeze("alice")
 		let announced = try pair.alice.pqRekeyRespond(updMsg: begin.frame)
 		XCTAssertEqual(
 			announced?.bytes, pair.dedicatedId,
@@ -166,6 +181,7 @@ final class BornDedicatedMigrationTests: XCTestCase {
 	/// announcing D.
 	func testMigratedAcceptorRatchetsA4UntilRustFoldsItsCatchUp() throws {
 		let (pair, _) = try RustSessionTestHelpers.bornDedicatedInstalledUnfolded()
+		register(pair)
 		let alice = pair.alice
 
 		// Bob folds alice's Upd, but alice never folds bob's catch-up offer. She discharges
@@ -187,6 +203,7 @@ final class BornDedicatedMigrationTests: XCTestCase {
 		_ = try pair.bob.processIncoming(ciphertext: discharge.cipherText)
 		XCTAssertTrue(pair.bob.myPqTurn())
 
+		recorder.freeze("bob")
 		let archive = try SessionMigrator.mint(
 			kind: .checkpoint, from: try pair.bob.migrationExport(),
 			classicalProvider: classicalProvider, pqProvider: pqProvider
@@ -228,6 +245,8 @@ final class BornDedicatedMigrationTests: XCTestCase {
 	/// `pqLeafCustody` still fails its own derive-check.
 	func testNilPQLeafCustodyNoLongerBreaksTheMint() throws {
 		let pair = try RustSessionTestHelpers.bornDedicatedSessionPair()
+		register(pair)
+		recorder.freeze("bob")
 		var export = try pair.bob.migrationExport()
 		export.pqLeafCustody = nil
 		XCTAssertNoThrow(
@@ -238,6 +257,8 @@ final class BornDedicatedMigrationTests: XCTestCase {
 
 	func testFlippedPQLeafCustodySigningKeyThrowsArchiveInvalid() throws {
 		let pair = try RustSessionTestHelpers.bornDedicatedSessionPair()
+		register(pair)
+		recorder.freeze("bob")
 		var export = try pair.bob.migrationExport()
 		export.pqLeafCustody?.pqSigningKey[0] ^= 0xFF
 		XCTAssertThrowsError(
@@ -259,6 +280,8 @@ final class BornDedicatedMigrationTests: XCTestCase {
 
 	func testPreInstallBobExportNowSucceeds() throws {
 		let pair = try RustSessionTestHelpers.bornDedicatedPending()
+		register(pair)
+		recorder.freeze("bob")
 		let export = try pair.bob.migrationExport()
 		XCTAssertTrue(export.owesEstablishmentEnvelope)
 
@@ -280,6 +303,7 @@ final class BornDedicatedMigrationTests: XCTestCase {
 		// she joins in the same call.
 		_ = try nativeBob.prepareToEncrypt()
 		let firstFrame = try nativeBob.encrypt(Data("bob-first".utf8))
+		recorder.freeze("alice")
 		let alicePaused = try XCTUnwrap(
 			pair.alice.processIncoming(ciphertext: firstFrame.frame))
 		let pending = try XCTUnwrap(alicePaused.pendingEstablishment)
@@ -304,6 +328,8 @@ final class BornDedicatedMigrationTests: XCTestCase {
 
 	func testInstalledButUnfoldedBobExportNowSucceeds() throws {
 		let (pair, bobUpd) = try RustSessionTestHelpers.bornDedicatedInstalledUnfolded()
+		register(pair)
+		recorder.freeze("bob")
 		let export = try pair.bob.migrationExport()
 
 		let minted = try SessionMigrator.mint(
@@ -323,6 +349,10 @@ final class BornDedicatedMigrationTests: XCTestCase {
 		XCTAssertTrue(
 			alicePrepared.didCommit, "alice's fold of bob's catch-up Upd should commit")
 		let aliceCommitFrame = try pair.alice.encrypt(appMessage: Data("alice-commit".utf8))
+		recorder.frame(
+			from: "alice", to: "bob", api: "processIncoming",
+			bytes: aliceCommitFrame.cipherText,
+			expected: "alice-commit")
 		let bobOpened: TwoMLSPQSession.IncomingResult
 		do {
 			bobOpened = try nativeBob.processIncoming(aliceCommitFrame.cipherText)
@@ -356,6 +386,7 @@ final class BornDedicatedMigrationTests: XCTestCase {
 		XCTAssertTrue(nativeBob.myPQTurn)
 		_ = try nativeBob.prepareToEncrypt()
 		let frame = try nativeBob.encrypt(Data("bob-turn".utf8))
+		recorder.freeze("alice")
 		_ = try XCTUnwrap(alice.processIncoming(ciphertext: frame.frame))
 		return try XCTUnwrap(nativeBob.pqPendingOutbound())
 	}
@@ -418,6 +449,9 @@ final class BornDedicatedMigrationTests: XCTestCase {
 	) throws {
 		_ = try alice.prepareToEncrypt(proposing: nil)
 		let frame = try alice.encrypt(appMessage: Data(text.utf8))
+		recorder.frame(
+			from: "alice", to: "bob", api: "processIncoming", bytes: frame.cipherText,
+			expected: text)
 		let opened = try nativeBob.processIncoming(frame.cipherText)
 		guard case .decrypted(let decrypted) = opened else {
 			XCTFail("expected a decrypted application frame, got \(opened)")
@@ -443,6 +477,7 @@ final class BornDedicatedMigrationTests: XCTestCase {
 	) throws -> SecretArchive {
 		_ = try nativeBob.prepareToEncrypt()
 		let result = try nativeBob.encrypt(Data(text.utf8))
+		recorder.freeze("alice")
 		let got = try XCTUnwrap(alice.processIncoming(ciphertext: result.frame))
 		XCTAssertEqual(got.applicationMessage?.appMessageData, Data(text.utf8))
 		XCTAssertEqual(result.update.kind, .core, "encrypt never touches a PQ tree")

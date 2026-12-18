@@ -202,8 +202,10 @@ let package = Package(
 				+ (pinBinding
 					? [
 						"BornDedicatedMigrationTests.swift",
+						"CorpusReaderTests.swift",
 						"DeployedStateMigrationTests.swift",
 						"EstablishmentFramingCrossEngineTests.swift",
+						"InvitationCorpusCapture.swift",
 						"InvitationMigrationTests.swift",
 						"LegacyRowFixtureTests.swift",
 						"MintCoverageTests.swift",

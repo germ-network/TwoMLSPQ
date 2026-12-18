@@ -1,0 +1,7 @@
+{
+ "twomlspq": {
+  "version": "0.16.0",
+  "commit": "2a09f50378aa00536bd4a4bfbc72132c22958375"
+ },
+ "shapes": "anchor-invitation: last-resort, unspent. card-invitation: single-use, unspent. Both minted in one run with fresh keys. ids.json holds the client ids the key packages were minted for."
+}
