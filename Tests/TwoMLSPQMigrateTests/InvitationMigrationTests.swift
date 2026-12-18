@@ -3,8 +3,10 @@ import MLSCrypto
 import TwoMLSPQBinding
 import TwoMLSPQCrypto
 import TwoMLSPQMigrate
-import TwoMLSPQSession
 import XCTest
+
+// Testable only to read the minted archive's consumed-remote set, which has no public reader.
+@testable import TwoMLSPQSession
 
 // The invitation migration proof from frozen rows: an invitation a shipped release wrote is
 // restored, migrated to a native archive, restored natively, and opens the recorded §A.1
@@ -99,6 +101,11 @@ final class InvitationMigrationTests: XCTestCase {
 		XCTAssertEqual(
 			native.bootstrapKPGroupID(kpFrame: try capture.note("bootstrapKPFrame")),
 			expectedGroupID)
+
+		let minted = try InvitationMigrator.mintArchive(from: export)
+		XCTAssertEqual(
+			Set(try minted.decode(InvitationArchive.self).consumedRemotes),
+			Set(export.consumedRemotes))
 	}
 
 	// MARK: mutation-verify
