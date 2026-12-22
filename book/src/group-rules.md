@@ -1,5 +1,7 @@
 # The Rules of a TwoMLS Group
 
+> **Reference only.** This chapter describes the live engine that wrote the stored rows. This package only reads those rows: the operations named here are not part of its API (see the [API Reference](./api-reference.md)).
+
 Every MLS group in this protocol — the classical and PQ halves of both send groups —
 is a 1:1 pair driving a deliberately tiny slice of MLS. This chapter is the normative
 list of what a TwoMLS group may ever do, and the map of where each rule is enforced.

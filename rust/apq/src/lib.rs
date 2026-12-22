@@ -1,46 +1,26 @@
-//! The APQ Combiner crate: the `{classical, pq}` group pair and its construction.
+//! The APQ Combiner crate: the `{classical, pq}` group pair as far as a stored session
+//! needs it — rebuilding a [`CombinerGroup`] from its stored halves and reading the
+//! sender of a commit. The session layer (`two-mls-pq`) drives it through
+//! [`CombinerClient`] and [`load_combiner_group`].
 //!
-//! This is the "separate APQ from TwoMLS" boundary. Everything here is the combiner
-//! construction (draft-ietf-mls-combiner + our deviation): the two MLS groups, the
-//! **APQ-PSK** (PQ → classical, intra-party), establishment, and the APQ welcome framing.
-//! The two-mls layer (`two-mls-pq`) owns session orchestration, the cross-party
-//! TwoMLS-PSK, the wire tags, and the UniFFI surface, and drives this layer through
-//! `CombinerGroup` / `CombinerClient`.
-//!
-//! This crate is deliberately UniFFI-free: it takes MLS clients and key-package bytes as
-//! primitives, and reports failures as `CombinerError` (the two-mls layer maps these onto
-//! its FFI error enum).
-//!
-//! It is also crypto-provider agnostic: no concrete provider is compiled in. The consumer
-//! injects a classical and a PQ `CryptoProvider` (see [`CryptoConfig`]) — e.g. CryptoKit on
-//! Apple targets, aws-lc elsewhere — and both are required: APQ always has a PQ half. A
-//! provider that cannot supply a required cipher suite (the PQ suite is chosen by
-//! [`ApqMode`]) fails at client construction with
-//! [`CombinerError::UnsupportedCipherSuite`].
+//! The crate is UniFFI-free and crypto-provider agnostic: no concrete provider is
+//! compiled in. The consumer injects a classical and a PQ `CryptoProvider` (see
+//! [`CryptoConfig`]), and a provider that cannot supply a required cipher suite fails at
+//! client construction with [`CombinerError::UnsupportedCipherSuite`].
 
-pub mod archive;
 pub mod authentication;
 mod client;
-pub mod component;
+mod component;
 mod group;
 pub mod pq_ratchet;
-pub mod rules;
-pub mod storage;
+mod rules;
+mod storage;
 
-pub use client::{
-    ApqCipherSuite, ApqMode, ArchivedIdentity, CombinerClient, CryptoConfig, MlsClient, OurConfig,
-    PqConfig, PqMlsClient,
-};
+pub use client::{ApqCipherSuite, ArchivedIdentity, CombinerClient, CryptoConfig};
 
 pub use group::{
-    attachment_cek, create_bound_classical_send_group, create_bound_combiner_send_group,
-    create_combiner_send_group, create_group_with_member, decode_apq_private_message,
-    decode_apq_welcome, encode_apq_private_message, encode_apq_welcome, ensure_two_party,
-    export_and_register_psk, export_attachment_component, export_psk, forget_psk,
-    forget_psk_stores, join_combiner_group, join_combiner_group_from_halves,
-    join_group_from_welcome, load_combiner_group, register_psk, register_psk_stores,
-    sender_client_id, CombinerGroup, CombinerGroupState, ExportedPsk, GroupCreation, MlsGroup,
-    PqMlsGroup, PskDomain, APQ_PRIVATE_MESSAGE_TAG, APQ_TAG, ATTACHMENT_CEK_LEN,
+    load_combiner_group, sender_client_id, CombinerGroup, CombinerGroupState, ExportedPsk,
+    PqMlsGroup, APQ_PRIVATE_MESSAGE_TAG, APQ_TAG,
 };
 
 /// Failure categories for the combiner layer. The two-mls layer maps these onto its

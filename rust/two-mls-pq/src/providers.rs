@@ -28,11 +28,6 @@ use crate::{Result, TwoMlsPqError};
 mod selected {
     pub(crate) type Classical = mls_rs_crypto_cryptokit::CryptoKitProvider;
     pub(crate) type Pq = mls_rs_crypto_cryptokit::CryptoKitMlKemProvider;
-    // ML-KEM-768 BY TYPE — unlike the awslc branch, this cannot follow the declared
-    // suite's `hpke` facet at runtime. `tests::pq_kem_type_pin_matches_declared_suite`
-    // is the tripwire: a new `TwoMlsSuite` variant with a different PQ KEM must update
-    // this alias by hand.
-    pub(crate) type PqKem = mls_rs_crypto_cryptokit::ml_kem::MlKem768Kem;
 
     pub(crate) fn classical() -> Classical {
         Classical::default()
@@ -40,16 +35,12 @@ mod selected {
     pub(crate) fn pq() -> Pq {
         mls_rs_crypto_cryptokit::CryptoKitMlKemProvider
     }
-    pub(crate) fn pq_kem() -> super::Result<PqKem> {
-        Ok(PqKem::new())
-    }
 }
 
 #[cfg(all(feature = "awslc", not(feature = "cryptokit")))]
 mod selected {
     pub(crate) type Classical = mls_rs_crypto_awslc::AwsLcCryptoProvider;
     pub(crate) type Pq = mls_rs_crypto_awslc::AwsLcCryptoProvider;
-    pub(crate) type PqKem = mls_rs_crypto_awslc::MlKemKem;
 
     pub(crate) fn classical() -> Classical {
         Classical::new()
@@ -57,14 +48,11 @@ mod selected {
     pub(crate) fn pq() -> Pq {
         Pq::new()
     }
-    pub(crate) fn pq_kem() -> super::Result<PqKem> {
-        PqKem::new(super::pq_cipher_suite()).ok_or(super::TwoMlsPqError::Mls)
-    }
 }
 
 // With neither feature the compile_error above fires; the unresolved `selected` errors
 // that follow it are noise — the compile_error message is the diagnosis.
-pub(crate) use selected::{classical, pq, pq_kem, Classical, Pq};
+pub(crate) use selected::{classical, pq, Classical, Pq};
 
 /// The cipher-suite pair this crate pins for every session — the `pair` facet of the
 /// declared suite (`TwoMlsSuite::CURRENT`), which is the single source for every
@@ -141,35 +129,4 @@ pub(crate) fn header_aead_suite(
     classical()
         .cipher_suite_provider(crate::suite::TwoMlsSuite::CURRENT.header_aead())
         .ok_or(TwoMlsPqError::Mls)
-}
-
-/// The suite provider backing `apq::attachment_cek`'s `ExpandWithLabel` (GER-1985) — the
-/// `classical` facet of `APQ_SUITE`, i.e. the SAME cipher suite that negotiated the
-/// classical group the 0xFF03 component was exported from. Only the suite's KDF
-/// (`kdf_expand`) is used. Deliberately the classical facet, not `header_aead`: the
-/// component is classical-group material, so its expansion must track that group's own
-/// negotiated suite, not the header layer's independently-facet-pinned AEAD.
-pub(crate) fn attachment_cek_suite(
-) -> Result<impl mls_rs::CipherSuiteProvider<Error = impl std::error::Error + Send + Sync + 'static>>
-{
-    use mls_rs::CryptoProvider;
-    classical()
-        .cipher_suite_provider(APQ_SUITE.classical)
-        .ok_or(TwoMlsPqError::Mls)
-}
-
-#[cfg(test)]
-mod tests {
-    /// Tripwire for the cryptokit backend's compile-time KEM pin: its `selected::PqKem`
-    /// is ML-KEM-768 BY TYPE (`MlKem768Kem`), not derived from the declared suite the way
-    /// the awslc branch's `MlKemKem::new(pq_cipher_suite())` is. If this fires, a new
-    /// `TwoMlsSuite` variant changed the `hpke` facet — update the cryptokit `PqKem`
-    /// alias to match, or the two backends silently run different A.4 ratchet KEMs.
-    #[test]
-    fn pq_kem_type_pin_matches_declared_suite() {
-        assert_eq!(
-            crate::suite::TwoMlsSuite::CURRENT.hpke(),
-            mls_rs::CipherSuite::ML_KEM_768,
-        );
-    }
 }

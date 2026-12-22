@@ -3,125 +3,86 @@ import MLSCrypto
 import TwoMLSPQBinding
 import TwoMLSPQCrypto
 import TwoMLSPQMigrate
-import TwoMLSPQSession
 import XCTest
 
-// The differential migration proof (GER-2372 R3): a REAL Rust invitation,
-// migrated to a native archive and restored, opens the SAME §A.1 envelope
-// the Rust invitation opens — equivalently, not just successfully. Runs on
-// macOS 26 with the CryptoKit provider build (the PQ 96-byte
-// integrityCheckedRepresentation is seed-bearing and genuinely reconstructs
-// under CryptoKit only).
+// Testable only to read the minted archive's consumed-remote set, which has no public reader.
+@testable import TwoMLSPQSession
+
+// The invitation migration proof from frozen rows: an invitation a shipped release wrote is
+// restored, migrated to a native archive, restored natively, and opens the recorded §A.1
+// envelope. Runs on macOS 26 with the CryptoKit provider build (the PQ 96-byte
+// integrityCheckedRepresentation is seed-bearing and genuinely reconstructs under CryptoKit
+// only).
 //
-// Suite note: `two_mls_pq` type names collide with this package's wrapper
-// names, so FFI record types are module-qualified throughout.
+// Suite note: `two_mls_pq` type names collide with this package's wrapper names, so FFI
+// record types are module-qualified throughout.
 
 @available(macOS 26, iOS 26, *)
 final class InvitationMigrationTests: XCTestCase {
-	/// The native providers, mirroring twomlspq-swift's own test scaffolding.
-	private let classicalProvider = SwiftCryptoProvider().cipherSuiteProvider(
-		for: .curve25519ChaCha)!
-	private let pqProvider = MLKEM768CipherSuiteProvider()
+	private typealias Corpus = FrozenCorpus
 
-	private func rustInvitation(clientId: Data, lastResort: Bool) throws -> (
-		base: TwoMLSPQBinding.TwoMlsPqInvitation,
-		export: TwoMLSPQBinding.MigrationExport
-	) {
-		let principal = try TwoMLSPQBinding.TwoMlsPqPrincipal(clientId: clientId)
-		let archive = try principal.generateInvitation(lastResort: lastResort)
-		let base = try TwoMLSPQBinding.TwoMlsPqInvitation.restore(archive: archive)
-		return (base, try base.migrationExport())
+	private func nativeInvitation(from export: TwoMLSPQBinding.MigrationExport) throws
+		-> TwoMLSPQSession.Invitation
+	{
+		try TwoMLSPQSession.Invitation.restore(
+			archive: try InvitationMigrator.mintArchive(from: export),
+			classicalProvider: Corpus.classicalProvider, pqProvider: Corpus.pqProvider)
 	}
 
-	// MARK: AC1 — differential open
+	// MARK: open
 
 	func testMigratedInvitationOpensSameEnvelope() throws {
-		let clientId = Data("mig-diff".utf8)
-		let (rustInvitation, export) = try rustInvitation(
-			clientId: clientId, lastResort: true)
+		let capture = try Corpus.capture(self)
+		let export = try Corpus.invitationExport(
+			try capture.invitationArchive("invitation"))
+		let native = try nativeInvitation(from: export)
 
-		// Seal a §A.1 establishment envelope to the invitation's published PQ key
-		// package via the Rust engine's own primitives (fresh ML-KEM encapsulation
-		// per call — cross-impl comparison must be seal-then-open, never ciphertext
-		// equality), then open it with BOTH engines and require the same frame.
-		let published = rustInvitation.combinerKeyPackage()
-		var plaintext = Data([0x07])  // ESTABLISHMENT_VECTOR_TAG
-		for section in [Data("differential payload".utf8)] as [Data?] {
-			var length = UInt32(section?.count ?? 0).littleEndian
-			withUnsafeBytes(of: &length) { plaintext.append(contentsOf: $0) }
-			if let section { plaintext.append(section) }
-		}
-		for _ in 0..<3 { plaintext.append(contentsOf: [0, 0, 0, 0]) }  // absent sections
-		let sealed = try TwoMLSPQBinding.hpkeSealToKeyPackage(
-			keyPackage: published, plaintext: plaintext, info: nil,
-			aad: TwoMLSPQBinding.envelopeFramingAad())
-		// The §A.1 outer frame: `[u32-LE kem_len][kem_output][ciphertext]`, no tag.
-		var blob = Data()
-		var kemLen = UInt32(sealed.kemOutput.count).littleEndian
-		withUnsafeBytes(of: &kemLen) { blob.append(contentsOf: $0) }
-		blob.append(sealed.kemOutput)
-		blob.append(sealed.ciphertext)
-
-		let rustOpened = try rustInvitation.openInitial(blob: blob)
-
-		let nativeArchive = try InvitationMigrator.mintArchive(from: export)
-		let native = try TwoMLSPQSession.Invitation.restore(
-			archive: nativeArchive,
-			classicalProvider: classicalProvider,
-			pqProvider: pqProvider)
-		let nativeOpened = try native.openInitial(blob)
-
-		guard case .establishment(let nativeFrame) = nativeOpened,
-			case .establishment(let rustFrame) = rustOpened
+		// A §A.1 establishment envelope sealed to the invitation's published key package
+		// when it was recorded (a fresh ML-KEM encapsulation per seal, so it is recorded
+		// rather than re-sealed). The migrated invitation opens it.
+		let envelope = try XCTUnwrap(capture.frames.first)
+		XCTAssertEqual(envelope.expected, "establishment appPayload=differential payload")
+		guard case .establishment(let nativeFrame) = try native.openInitial(envelope.bytes)
 		else {
-			XCTFail("open was not an establishment frame on both engines")
+			XCTFail("open was not an establishment frame")
 			return
 		}
-		XCTAssertEqual(nativeFrame.appPayload, rustFrame.appPayload)
 		XCTAssertEqual(nativeFrame.appPayload, Data("differential payload".utf8))
 
-		// Publication continuity: the migrated invitation must hand out the SAME
-		// combiner key package bytes the Rust one published — a peer holding the
-		// pre-migration KP must keep resolving this identity.
-		// Publication continuity: the migrated invitation re-publishes the SAME
-		// key packages (the native halves decode from — and re-encode to — the
-		// export's bare bytes; the Rust side's published form is the MLSMessage
-		// frame around those exact bytes, 4 header bytes larger).
+		// Publication continuity: the migrated invitation re-publishes the SAME key packages
+		// (the native halves decode from — and re-encode to — the export's bare bytes), so a
+		// peer holding the pre-migration KP keeps resolving this identity.
 		let nativeKP = try XCTUnwrap(native.combinerKeyPackage)
 		let identity = try XCTUnwrap(export.identity)
 		XCTAssertEqual(try nativeKP.classical.mlsEncoded(), identity.classicalKeyPackage)
 		XCTAssertEqual(try nativeKP.pq.mlsEncoded(), identity.pqKeyPackage)
 	}
 
-	// MARK: AC2 — spent single-use
+	// MARK: spent single-use
 
 	func testSpentSingleUseMigratesToIdentityNilArchive() throws {
-		// Consume a single-use invitation through a real establishment (the only path
-		// that spends it), then migrate: `identity == nil`, and the restored native
-		// invitation fails `openInitial` cleanly (`.invitationSpent`-equivalent).
-		let round = try establishedInvitation(lastResort: false)
-		let export = try round.base.migrationExport()
+		// A single-use invitation consumed through a real establishment (the only path that
+		// spends it), then migrated: `identity == nil`, and the restored native invitation
+		// fails `openInitial` cleanly.
+		let capture = try Corpus.capture(self)
+		let export = try Corpus.invitationExport(try capture.invitationArchive("bob"))
 		XCTAssertNil(export.identity)
 
-		let nativeArchive = try InvitationMigrator.mintArchive(from: export)
-		let native = try TwoMLSPQSession.Invitation.restore(
-			archive: nativeArchive,
-			classicalProvider: classicalProvider,
-			pqProvider: pqProvider)
+		let native = try nativeInvitation(from: export)
 		XCTAssertNil(native.combinerKeyPackage)
 		XCTAssertThrowsError(try native.openInitial(Data([0x07]))) { error in
 			XCTAssertEqual(error as? TwoMLSError, .invitationSpent)
 		}
 	}
 
-	// MARK: AC3 — routing tables survive
+	// MARK: routing tables survive
 
 	func testRoutingTablesSurviveMigration() throws {
-		// A last-resort invitation with a real accepted welcome: spawned/processed/
-		// bootstrap/consumed all populate. The restored native invitation must resolve
-		// the same receive-group classical ids.
-		let round = try establishedInvitation(lastResort: true)
-		let export = try round.base.migrationExport()
+		// A last-resort invitation with a real accepted welcome: spawned/processed/bootstrap/
+		// consumed all populate. The restored native invitation must resolve the same
+		// receive-group classical ids.
+		let capture = try Corpus.capture(self)
+		let export = try Corpus.invitationExport(try capture.invitationArchive("bob"))
 
 		XCTAssertEqual(export.consumedRemotes.count, 1)
 		XCTAssertEqual(export.forwardTable.count, 1)
@@ -129,94 +90,111 @@ final class InvitationMigrationTests: XCTestCase {
 		XCTAssertEqual(export.bootstrapRouting.count, 1)
 		XCTAssertEqual(export.stateSeq, 1)
 
-		let expectedGroupID = round.receiveGroupID
-		let nativeArchive = try InvitationMigrator.mintArchive(from: export)
-		let native = try TwoMLSPQSession.Invitation.restore(
-			archive: nativeArchive,
-			classicalProvider: classicalProvider,
-			pqProvider: pqProvider)
+		let expectedGroupID = try capture.note("receiveGroupId")
+		let native = try nativeInvitation(from: export)
+		XCTAssertEqual(
+			native.forwardGroupID(spawnToken: try capture.note("spawnToken")),
+			expectedGroupID)
+		XCTAssertEqual(
+			native.processedWelcomeGroupID(welcome: try capture.note("welcome")),
+			expectedGroupID)
+		XCTAssertEqual(
+			native.bootstrapKPGroupID(kpFrame: try capture.note("bootstrapKPFrame")),
+			expectedGroupID)
 
+		let minted = try InvitationMigrator.mintArchive(from: export)
 		XCTAssertEqual(
-			native.forwardGroupID(spawnToken: round.spawnToken), expectedGroupID)
-		XCTAssertEqual(
-			native.processedWelcomeGroupID(welcome: round.welcome), expectedGroupID)
-		XCTAssertEqual(
-			native.bootstrapKPGroupID(kpFrame: round.bootstrapKPFrame), expectedGroupID)
+			Set(try minted.decode(InvitationArchive.self).consumedRemotes),
+			Set(export.consumedRemotes))
 	}
 
-	// MARK: AC4 — mutation-verify
+	// MARK: mutation-verify
 
 	func testPerturbedSecretIsRejectedAtMint() throws {
-		// Flip one byte of an exported secret: the mint must fail LOUDLY
-		// (`.archiveInvalid`) — proving the differential test detects a bad
-		// export/map rather than merely that something decoded.
-		let (_, export) = try rustInvitation(
-			clientId: Data("mig-mutate".utf8), lastResort: true)
+		// Flip one byte of an exported secret: the mint must fail LOUDLY (`.archiveInvalid`),
+		// proving the test detects a bad export/map rather than merely that something decoded.
+		let capture = try Corpus.capture(self)
+		let export = try Corpus.invitationExport(
+			try capture.invitationArchive("invitation"))
 		var identity = try XCTUnwrap(export.identity)
-		// A middle byte: X25519 clamps byte 0's low bits away, so a flip there
-		// could survive clamping-adjacent to the original scalar.
+		// A middle byte: X25519 clamps byte 0's low bits away, so a flip there could survive
+		// clamping-adjacent to the original scalar.
 		identity.classicalInitSecretKey[16] ^= 0xFF
 		var perturbed = export
 		perturbed.identity = identity
 
-		XCTAssertThrowsError(try InvitationMigrator.mintArchive(from: perturbed)) {
-			error in
+		XCTAssertThrowsError(try InvitationMigrator.mintArchive(from: perturbed)) { error in
 			XCTAssertEqual(error as? TwoMLSError, .archiveInvalid)
 		}
-		// The unperturbed export still mints — the rejection is the mutation, not
-		// a broken fixture.
+		// The unperturbed export still mints — the rejection is the mutation, not a broken
+		// fixture.
 		XCTAssertNoThrow(try InvitationMigrator.mintArchive(from: export))
 	}
 
-	// MARK: - Rust establishment scaffolding
+	// MARK: - Every shipped release's invitation rows
 
-	/// Facts of one Rust two-party establishment round: the receiver's invitation,
-	/// the spawn token, the exact welcome bytes, the bootstrap-KP commitment, and the
-	/// spawned session's receive-group classical id.
-	private struct Establishment {
-		let base: TwoMLSPQBinding.TwoMlsPqInvitation
-		let spawnToken: Data
-		let welcome: Data
-		let bootstrapKPFrame: Data
-		let receiveGroupID: Data
+	private struct StoredInvitation: Decodable {
+		var persisted: Data
+		var currentPublicKeyPackage: Data
 	}
 
-	/// A full Rust two-party establishment through the FFI: Alice initiates to Bob's
-	/// invitation, Bob receives (populating consumed/spawned/processed/bootstrap and,
-	/// for a single-use invitation, consuming the key package).
-	private func establishedInvitation(lastResort: Bool) throws -> Establishment {
-		let alice = try TwoMLSPQBinding.TwoMlsPqPrincipal(clientId: Data("mig-alice".utf8))
-		let bobPrincipal = try TwoMLSPQBinding.TwoMlsPqPrincipal(
-			clientId: Data("mig-bob".utf8))
-		let bobArchive = try bobPrincipal.generateInvitation(lastResort: lastResort)
-		let bob = try TwoMLSPQBinding.TwoMlsPqInvitation.restore(archive: bobArchive)
-
-		let aliceSession = try TwoMLSPQBinding.TwoMlsPqSession.initiate(
-			client: alice, theirKeyPackage: bob.combinerKeyPackage(), appBinding: nil)
-		let welcome = try XCTUnwrap(aliceSession.initialWelcome())
-		let aliceKP = try alice.generateKeyPackage(suite: .init(value: 0x0003))
-		let commitment = try XCTUnwrap(aliceSession.bootstrapKpCommitment())
-		// The parallel KP-prime envelope (read AFTER the commitment, before anything
-		// else consumes the round), opened with Bob's own invitation for the
-		// bootstrap frame a self-route resolves on.
-		let kpEnvelope = try aliceSession.pqBootstrapEnvelope()
-		let opened = try bob.openInitial(blob: kpEnvelope)
-		guard case .bootstrapKp(let kpFrame) = opened else {
-			throw NSError(
-				domain: "mig", code: 1,
-				userInfo: [
-					NSLocalizedDescriptionKey:
-						"expected a bootstrap-KP envelope"
-				])
+	/// An invitation row a release wrote — an anchor, a card, or a spent card — migrates to
+	/// a native invitation that re-publishes the key package the release had published, or
+	/// refuses `openInitial` when the row was already spent.
+	func testFrozenInvitationRowsRepublishTheirKeyPackages() throws {
+		let directory = Corpus.root.appendingPathComponent("invitations")
+		var checked = 0
+		for version in ["v0.15.0", "v0.16.0", "v0.21.0"] {
+			let versionDirectory = directory.appendingPathComponent(version)
+			let names = try FileManager.default.contentsOfDirectory(
+				atPath: versionDirectory.path
+			).filter { $0.hasSuffix("-invitation.json") }.sorted()
+			XCTAssertGreaterThanOrEqual(names.count, 2, version)
+			for name in names {
+				let stored = try JSONDecoder().decode(
+					StoredInvitation.self,
+					from: Data(
+						contentsOf: versionDirectory.appendingPathComponent(
+							name)))
+				let export = try Corpus.invitationExport(stored.persisted)
+				let native = try nativeInvitation(from: export)
+				if let identity = export.identity {
+					let published = try decodeCombinerKeyPackage(
+						bytes: stored.currentPublicKeyPackage)
+					let nativeKP = try XCTUnwrap(
+						native.combinerKeyPackage, "\(version)/\(name)")
+					XCTAssertEqual(
+						try nativeKP.classical.mlsEncoded(),
+						identity.classicalKeyPackage,
+						"\(version)/\(name)")
+					XCTAssertEqual(
+						try nativeKP.pq.mlsEncoded(), identity.pqKeyPackage,
+						"\(version)/\(name)")
+					// The release's published form wraps the same bare bytes in an MLSMessage frame.
+					XCTAssertTrue(
+						published.classical.suffix(
+							identity.classicalKeyPackage.count
+						)
+						.elementsEqual(identity.classicalKeyPackage),
+						"\(version)/\(name): classical")
+					XCTAssertTrue(
+						published.pq.suffix(identity.pqKeyPackage.count)
+							.elementsEqual(identity.pqKeyPackage),
+						"\(version)/\(name): pq")
+				} else {
+					XCTAssertNil(
+						native.combinerKeyPackage, "\(version)/\(name)")
+					XCTAssertThrowsError(
+						try native.openInitial(Data([0x07])),
+						"\(version)/\(name)"
+					) { error in
+						XCTAssertEqual(
+							error as? TwoMLSError, .invitationSpent)
+					}
+				}
+				checked += 1
+			}
 		}
-		let spawnToken = Data("mig-spawn-token".utf8)
-		let bobSession = try bob.receive(
-			welcome: welcome, theirClassicalKeyPackage: aliceKP,
-			bootstrapKpCommitment: commitment, spawnToken: spawnToken,
-			newClientId: nil, expectedRemote: nil, expectedAppBinding: nil)
-		let groups = try XCTUnwrap(bobSession.receiveGroupId())
-		return Establishment(
-			base: bob, spawnToken: spawnToken, welcome: welcome,
-			bootstrapKPFrame: kpFrame, receiveGroupID: groups.classical.bytes)
+		XCTAssertEqual(checked, 7)
 	}
 }

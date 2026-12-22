@@ -25,8 +25,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORKSPACE="$ROOT/rust"
 
-CARGO="$HOME/.cargo/bin/cargo"
-RUSTUP="$HOME/.cargo/bin/rustup"
+CARGO="$(command -v cargo)" || { echo "cargo not on PATH" >&2; exit 1; }
+RUSTUP="$(command -v rustup)" || { echo "rustup not on PATH" >&2; exit 1; }
 CRATE="two-mls-pq"
 LIB_NAME="libtwo_mls_pq"              # cargo output: <LIB_NAME>.dylib
 MODULE="two_mls_pqFFI"               # framework + clang module name

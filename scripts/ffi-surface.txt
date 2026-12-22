@@ -1,0 +1,66 @@
+## FFI symbols
+uniffi_two_mls_pq_checksum_constructor_twomlspqinvitation_restore
+uniffi_two_mls_pq_checksum_constructor_twomlspqsession_restore
+uniffi_two_mls_pq_checksum_func_binding_contract_version
+uniffi_two_mls_pq_checksum_func_decode_combiner_key_package
+uniffi_two_mls_pq_checksum_func_version
+uniffi_two_mls_pq_checksum_method_mlsciphersuite_value
+uniffi_two_mls_pq_checksum_method_twomlspqinvitation_migration_export
+uniffi_two_mls_pq_checksum_method_twomlspqsession_migration_export
+uniffi_two_mls_pq_checksum_method_twomlspqsession_send_group_id
+## Binding types
+class MlsCipherSuite
+class TwoMlsPqInvitation
+class TwoMlsPqSession
+enum SessionMigrationPqInflight
+enum SessionMigrationPqWedgeKind
+enum TwoMlsPqError
+protocol MlsCipherSuiteProtocol
+protocol TwoMlsPqInvitationProtocol
+protocol TwoMlsPqSessionProtocol
+struct Archive
+struct ClientId
+struct CombinerGroupId
+struct CombinerKeyPackage
+struct MigrationExport
+struct MigrationIdentity
+struct MigrationTableEntry
+struct MlsGroupId
+struct SessionMigrationBootstrapKp
+struct SessionMigrationCombinerKp
+struct SessionMigrationDeployedState
+struct SessionMigrationDigestedProposal
+struct SessionMigrationEpochEntry
+struct SessionMigrationExport
+struct SessionMigrationGroupHalf
+struct SessionMigrationGroupKeys
+struct SessionMigrationIdentity
+struct SessionMigrationKeyPair
+struct SessionMigrationLeafKeys
+struct SessionMigrationNoCustody
+struct SessionMigrationOwedBind
+struct SessionMigrationOwnOffer
+struct SessionMigrationOwnOfferWindow
+struct SessionMigrationPartySequence
+struct SessionMigrationPendingLeafKey
+struct SessionMigrationPqLeafCustody
+struct SessionMigrationProposal
+struct SessionMigrationPskEntry
+struct SessionMigrationRotationCandidate
+struct SessionMigrationStagedUpdate
+## Wrapper declarations
+Sources/TwoMLSPQ/PQSession.swift: public func migrationExport() throws(SessionError) -> MigrationExport
+Sources/TwoMLSPQ/PQSession.swift: public func migrationExport() throws(SessionError) -> SessionMigrationExport
+Sources/TwoMLSPQ/PQSession.swift: public init(bytes: Data)
+Sources/TwoMLSPQ/PQSession.swift: public init(core: Data?, checkpoint: Data)
+Sources/TwoMLSPQ/PQSession.swift: public init(persisted: PQInvitationArchive) throws(SessionError)
+Sources/TwoMLSPQ/PQSession.swift: public init(persisted: Persisted) throws(SessionError)
+Sources/TwoMLSPQ/PQSession.swift: public struct PQInvitation
+Sources/TwoMLSPQ/PQSession.swift: public struct PQInvitationArchive: Codable, Sendable
+Sources/TwoMLSPQ/PQSession.swift: public struct PQSession
+Sources/TwoMLSPQ/PQSession.swift: public struct Persisted: Codable, Sendable
+Sources/TwoMLSPQ/PQSession.swift: public typealias Persisted = PQInvitationArchive
+Sources/TwoMLSPQ/PQSession.swift: public var bytes: Data
+Sources/TwoMLSPQ/PQSession.swift: public var checkpoint: Data
+Sources/TwoMLSPQ/PQSession.swift: public var core: Data?
+Sources/TwoMLSPQ/PQSession.swift: public var localSessionId: GroupID?

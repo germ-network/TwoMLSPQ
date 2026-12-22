@@ -1,16 +1,14 @@
-//! A group-state storage provider whose records can be exported and re-imported one group at a
-//! time, so MLS groups survive a process restart. Semantics match mls-rs's in-memory provider
-//! (epoch retention of three, insert/update/trim per write); the addition is
-//! `export_group` / `import_group`, which session archival pulls per group — the session
-//! enumerates the groups it owns rather than snapshotting any client's whole store (see the
-//! book's object-model notes). Blobs are encoded with `mls_rs_codec` (the workspace-standard
-//! MLS wire codec), not a bespoke framing.
+//! A group-state storage provider whose per-group records can be re-imported, so MLS groups
+//! survive a process restart. Semantics match mls-rs's in-memory provider (epoch retention of
+//! three, insert/update/trim per write); the addition is `import_group`, which loads one
+//! stored group blob. Blobs are encoded with `mls_rs_codec` (the workspace-standard MLS wire
+//! codec), not a bespoke framing.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use mls_rs::mls_rs_codec::{MlsDecode, MlsEncode, MlsSize};
+use mls_rs::mls_rs_codec::MlsDecode;
 use mls_rs::GroupStateStorage;
 use mls_rs_core::group::{EpochRecord, GroupState};
 use zeroize::Zeroizing;
@@ -24,7 +22,7 @@ use crate::{CombinerError, Result};
 /// messages.
 const EPOCH_RETENTION: usize = 3;
 
-/// Format tag for the `export_group` blob, so the layout can evolve (or grow a migration path)
+/// Format tag for the stored group blob, so the layout can evolve (or grow a migration path)
 /// without old archives decoding as garbage. Bump on any change to the wire structs.
 const STORAGE_FORMAT_VERSION: u8 = 1;
 
@@ -62,7 +60,7 @@ mod wire {
     }
 }
 
-use wire::{EpochEntry, GroupEntry};
+use wire::GroupEntry;
 
 /// In-memory group-state storage backed by a shared map. Clones share the same underlying map (the
 /// `Arc`), matching mls-rs's `InMemoryGroupStateStorage`, so a clone handed to a client and a clone
@@ -73,7 +71,7 @@ pub struct PersistableGroupStorage {
 }
 
 impl PersistableGroupStorage {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
@@ -81,37 +79,7 @@ impl PersistableGroupStorage {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Serialise one group's record (state + retained epoch secrets) into a self-describing,
-    /// versioned MLS-codec blob. The output is plaintext secret material; callers must seal it.
-    /// Callers typically `write_to_storage()` on the live group first so the record is current.
-    pub fn export_group(&self, group_id: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-        let entry = {
-            let map = self.lock();
-            let rec = map.get(group_id).ok_or(CombinerError::ArchiveInvalid)?;
-            GroupEntry {
-                id: group_id.to_vec(),
-                state: rec.state.clone(),
-                epochs: rec
-                    .epochs
-                    .iter()
-                    .map(|(id, data)| EpochEntry {
-                        id: *id,
-                        data: data.clone(),
-                    })
-                    .collect(),
-            }
-        };
-        // Exact-size preallocation: a growing Vec would strand unwiped partial copies of the
-        // secrets in freed allocations, out of reach of the final `Zeroizing` wrapper.
-        let mut out = Zeroizing::new(Vec::with_capacity(1 + entry.mls_encoded_len()));
-        out.push(STORAGE_FORMAT_VERSION);
-        entry
-            .mls_encode(&mut out)
-            .map_err(|_| CombinerError::ArchiveInvalid)?;
-        Ok(out)
-    }
-
-    /// Insert one group record decoded from `bytes` (produced by [`export_group`]), returning
+    /// Insert one group record decoded from `bytes` (the stored per-group blob), returning
     /// the group id so the caller can `load_group` it. Rejects blobs that violate the
     /// invariants `write` maintains — strictly ascending epoch ids and at most
     /// [`EPOCH_RETENTION`] of them — since `max_epoch_id` relies on them.
@@ -120,7 +88,7 @@ impl PersistableGroupStorage {
     /// live state (or the same archive into two instances) rewinds the sender ratchet, which
     /// re-derives AEAD keys/nonces for new plaintexts and resurrects trimmed epoch secrets.
     /// The caller (session archival) owns single-use/latest-only discipline for archives.
-    pub fn import_group(&self, bytes: &[u8]) -> Result<Vec<u8>> {
+    pub(crate) fn import_group(&self, bytes: &[u8]) -> Result<Vec<u8>> {
         let (&version, mut reader) = bytes.split_first().ok_or(CombinerError::ArchiveInvalid)?;
         if version != STORAGE_FORMAT_VERSION {
             return Err(CombinerError::ArchiveInvalid);
@@ -204,41 +172,63 @@ impl GroupStateStorage for PersistableGroupStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mls_rs::mls_rs_codec::MlsEncode;
+    use wire::EpochEntry;
 
-    #[test]
-    fn test_storage_round_trips_state_and_epochs() {
-        let mut s = PersistableGroupStorage::new();
-        s.write(
-            GroupState {
-                id: b"g1".to_vec(),
-                data: Zeroizing::new(b"state-bytes".to_vec()),
-            },
-            vec![EpochRecord::new(0, Zeroizing::new(b"epoch0".to_vec()))],
-            vec![],
-        )
-        .unwrap();
-
-        let restored = PersistableGroupStorage::new();
-        let gid = restored
-            .import_group(&s.export_group(b"g1").unwrap())
-            .unwrap();
-        assert_eq!(gid, b"g1".to_vec());
-
-        assert_eq!(
-            restored.state(b"g1").unwrap().map(|z| z.to_vec()),
-            Some(b"state-bytes".to_vec())
-        );
-        assert_eq!(
-            restored.epoch(b"g1", 0).unwrap().map(|z| z.to_vec()),
-            Some(b"epoch0".to_vec())
-        );
-        assert_eq!(restored.max_epoch_id(b"g1").unwrap(), Some(0));
+    /// A stored blob holding one group with the given epoch ids; built at the wire layer
+    /// because `write` cannot produce the malformed shapes.
+    fn blob(ids: &[u64]) -> Vec<u8> {
+        let entry = GroupEntry {
+            id: b"g".to_vec(),
+            state: Zeroizing::new(vec![1]),
+            epochs: ids
+                .iter()
+                .map(|&id| EpochEntry {
+                    id,
+                    data: Zeroizing::new(vec![2]),
+                })
+                .collect(),
+        };
+        let mut out = vec![STORAGE_FORMAT_VERSION];
+        entry.mls_encode(&mut out).unwrap();
+        out
     }
 
     #[test]
-    fn test_export_unknown_group_fails() {
+    fn test_import_rejects_truncated_blob() {
         let s = PersistableGroupStorage::new();
-        assert!(s.export_group(b"nope").is_err());
+        assert!(s.import_group(&[STORAGE_FORMAT_VERSION, 0xFF]).is_err());
+        let good = blob(&[0, 1]);
+        assert!(s.import_group(&good).is_ok());
+        assert!(s.import_group(&good[..good.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn test_import_rejects_trailing_bytes() {
+        let s = PersistableGroupStorage::new();
+        let mut good = blob(&[0, 1]);
+        good.push(0x00);
+        assert!(s.import_group(&good).is_err());
+    }
+
+    #[test]
+    fn test_import_rejects_wrong_version() {
+        let s = PersistableGroupStorage::new();
+        let mut good = blob(&[0, 1]);
+        good[0] = STORAGE_FORMAT_VERSION + 1;
+        assert!(s.import_group(&good).is_err());
+        assert!(s.import_group(&[]).is_err());
+    }
+
+    /// `max_epoch_id` returns the back of the deque, which is the maximum only while epoch ids
+    /// ascend, so a blob violating that (or exceeding the retention bound) must not import.
+    #[test]
+    fn test_import_rejects_invariant_violating_epochs() {
+        let s = PersistableGroupStorage::new();
+        assert!(s.import_group(&blob(&[0, 1, 2])).is_ok());
+        assert!(s.import_group(&blob(&[2, 1])).is_err());
+        assert!(s.import_group(&blob(&[1, 1])).is_err());
+        assert!(s.import_group(&blob(&[1, 2, 3, 4])).is_err());
     }
 
     #[test]
@@ -258,75 +248,6 @@ mod tests {
         // The oldest epochs are dropped; only the last EPOCH_RETENTION survive.
         assert!(s.epoch(b"g", 0).unwrap().is_none());
         assert!(s.epoch(b"g", EPOCH_RETENTION as u64 + 1).unwrap().is_some());
-    }
-
-    /// A valid single-group blob for tamper tests.
-    fn sample_blob() -> Vec<u8> {
-        let mut s = PersistableGroupStorage::new();
-        s.write(
-            GroupState {
-                id: b"g".to_vec(),
-                data: Zeroizing::new(vec![1]),
-            },
-            vec![EpochRecord::new(0, Zeroizing::new(vec![2]))],
-            vec![],
-        )
-        .unwrap();
-        s.export_group(b"g").unwrap().to_vec()
-    }
-
-    #[test]
-    fn test_import_rejects_truncated_blob() {
-        let s = PersistableGroupStorage::new();
-        assert!(s.import_group(&[STORAGE_FORMAT_VERSION, 0xFF]).is_err());
-        let blob = sample_blob();
-        assert!(s.import_group(&blob[..blob.len() - 1]).is_err());
-    }
-
-    #[test]
-    fn test_import_rejects_trailing_bytes() {
-        let s = PersistableGroupStorage::new();
-        let mut blob = sample_blob();
-        blob.push(0x00);
-        assert!(s.import_group(&blob).is_err());
-    }
-
-    #[test]
-    fn test_import_rejects_wrong_version() {
-        let s = PersistableGroupStorage::new();
-        let mut blob = sample_blob();
-        blob[0] = STORAGE_FORMAT_VERSION + 1;
-        assert!(s.import_group(&blob).is_err());
-        assert!(s.import_group(&[]).is_err());
-    }
-
-    /// `max_epoch_id` returns the back of the deque, which is the maximum only while epoch ids
-    /// ascend; a blob violating that (or exceeding the retention bound) must not import.
-    #[test]
-    fn test_import_rejects_invariant_violating_epochs() {
-        // `write` can't produce these, so build the malformed payloads at the wire layer.
-        let encode = |ids: &[u64]| {
-            let entry = GroupEntry {
-                id: b"g".to_vec(),
-                state: Zeroizing::new(vec![1]),
-                epochs: ids
-                    .iter()
-                    .map(|&id| EpochEntry {
-                        id,
-                        data: Zeroizing::new(vec![2]),
-                    })
-                    .collect(),
-            };
-            let mut out = vec![STORAGE_FORMAT_VERSION];
-            entry.mls_encode(&mut out).unwrap();
-            out
-        };
-        let s = PersistableGroupStorage::new();
-        // Baseline: an in-order blob imports.
-        assert!(s.import_group(&encode(&[0, 1, 2])).is_ok());
-        assert!(s.import_group(&encode(&[2, 1])).is_err());
-        assert!(s.import_group(&encode(&[1, 1])).is_err());
-        assert!(s.import_group(&encode(&[1, 2, 3, 4])).is_err());
     }
 
     /// Pins `EPOCH_RETENTION` (and the trim behaviour) to mls-rs's in-memory provider at the

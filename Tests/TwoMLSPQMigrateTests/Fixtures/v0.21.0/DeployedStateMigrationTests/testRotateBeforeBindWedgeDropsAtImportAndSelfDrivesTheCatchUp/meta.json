@@ -1,0 +1,19 @@
+{
+  "bindingContractVersion" : 36,
+  "freezeStep" : {
+    "alice" : 0,
+    "bob" : 0
+  },
+  "kind" : {
+    "alice" : "session",
+    "bob" : "session"
+  },
+  "notes" : {
+
+  },
+  "sendGroupId" : {
+    "alice" : "VofnmPmUN8eEkTtfW9ms\/MCXFKPgL51PNyMs1X23268=",
+    "bob" : "v8rLnYw+UzKatCZnLCeh\/g9i\/d0yz3ZIPefkn6re\/kg="
+  },
+  "steps" : 0
+}

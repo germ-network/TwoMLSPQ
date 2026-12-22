@@ -13,7 +13,7 @@
 //! `CANDIDATE_WINDOW` staged candidates), and a lagging own leaf on any half
 //! are all carried rather than required to settle first:
 //!
-//!   * a parked return welcome (acceptor's `pending_outbound`, or an
+//!   * a parked return welcome (an acceptor's `pending_outbound`, or an
 //!     initiator's parked §A.1 envelope): the export drops the parked copy
 //!     rather than refusing it. It still rides `current_staple` until this
 //!     party's first send-group commit, matching how the native session
@@ -55,7 +55,7 @@
 //!     identity's own self-catch-up, and the same-id candidate's
 //!     re-proposal), and only one key can ride `pending[mine.current]`.
 //!     `recv_classical_pending` resolves it in priority order: (a) an entry a
-//!     `prepare_to_encrypt` has already framed, if it targets `mine.current`
+//!     encrypt-side prepare step has already framed, if it targets `mine.current`
 //!     — a framed entry can never be dropped; (b) else the identity's key, if
 //!     a real identity-signed offer is outstanding; (c) else the same-id
 //!     candidate's own (pinned, not scanned) key; (d) else the synthesized
@@ -69,7 +69,7 @@
 //!     (`deployed_state.no_custody.<half>`) rather than erred. Confirmed
 //!     reachable on `recv_pq` (see
 //!     `test_migration_export_carries_no_custody_from_an_unchecked_join_signer`):
-//!     send-PQ's signer at `initiate` time gets bound into recv-PQ at the A.3
+//!     send-PQ's signer at initiation time gets bound into recv-PQ at the A.3
 //!     join, then a later A.5 own-leaf catch-up rotates send-PQ on, leaving
 //!     recv-PQ presenting a key nothing in the pool can derive. Decrypting
 //!     needs only the shared secret, not the signer, so this stays
@@ -84,7 +84,7 @@
 //!     id and sender leaf index are hoisted onto the window; order is
 //!     meaningful — selection order, presentation-changing offers before
 //!     refreshes, deterministic `proposal_ref` order otherwise. An entry is
-//!     excluded from the window only while a `prepare_to_encrypt` has
+//!     excluded from the window only while an encrypt-side prepare step has
 //!     already framed it (its HPKE pair rides the snapshot via
 //!     `Placement::Snapshot` instead, and the framed copy wins at apply). At
 //!     rest, recency is unrecoverable, so every outstanding own offer is a
@@ -109,15 +109,9 @@
 //!     declared suite (checked before any signer touches a provider, since
 //!     deriving through the wrong suite is unrecoverable, not a clean
 //!     failure) — `ArchiveInvalid`;
-//!   * `bind_apply_broken` (a torn receive path): in-memory only, since a
-//!     session restored from its persisted row is built by the converter
-//!     from those rows alone, which never recorded this flag. Still
-//!     reachable on the current process, and the native archive carries no
-//!     torn-receive verdict — `Mls` (retryable: reload from the persisted
-//!     row and export that instead);
 //!   * `initial_return_kp` set on a pre-establishment initiator: never
-//!     reachable from this product's own wrapper (only `setInitialAppPayload`
-//!     is ever called), so a live value is corrupt, not merely unusual —
+//!     reachable from this product's own wrapper (the app only ever set the
+//!     initial app payload), so a live value is corrupt, not merely unusual —
 //!     `ArchiveInvalid`;
 //!   * a torn `pending_proposal` (a hash with no message, or vice versa), an
 //!     unrecoverable PQ round secret representation, or any other
@@ -131,8 +125,8 @@
 //! is likewise `Mls`: environmental and retryable, never `ArchiveInvalid`.
 //!
 //! Emits plaintext secret material (group snapshots, signing keys, HPKE
-//! secrets, any mid-round KEM material) — the caller seals; this inherits the
-//! `ArchiveSink` contract, exactly as the invitation export does. No `Debug`
+//! secrets, any mid-round KEM material) — the caller seals, exactly as for the
+//! invitation export. No `Debug`
 //! on any record: a derived impl would print plaintext key material.
 
 use std::sync::Arc;
@@ -144,7 +138,7 @@ use zeroize::Zeroizing;
 use crate::key_package_store::{KeyPackageSecret, SyntheticKeyPackageStore};
 use crate::{Result, TwoMlsPqError};
 
-use super::frames::PQ_REKEY_UPD_TAG;
+use super::archive::PQ_REKEY_UPD_TAG;
 use super::pq_ops::{PqInflight, PqWedge};
 use super::{SessionInner, TwoMlsPqPrincipal, TwoMlsPqSession};
 
@@ -174,7 +168,7 @@ pub struct SessionMigrationGroupHalf {
 /// snapshots or the session-owned bootstrap KP). `classical_init_secret_key`
 /// is `Some` only for a pre-establishment initiator: the mint takes an init
 /// secret there, and `identity_kp` on that path is the RETAINED return key
-/// package (minted before `createTwoMLSGroup`/`setInitialAppPayload`), not a
+/// package (minted before the group was created and the initial app payload set), not a
 /// fresh one. `None` on every established session.
 #[derive(Clone, uniffi::Record)]
 pub struct SessionMigrationIdentity {
@@ -339,7 +333,7 @@ pub struct SessionMigrationRotationCandidate {
 /// every offer in a window, so they're hoisted onto
 /// `SessionMigrationOwnOfferWindow` instead of repeated per entry.
 ///
-/// The entry a `prepare_to_encrypt` has framed is never a window member (its
+/// The entry an encrypt-side prepare step has framed is never a window member (its
 /// HPKE pair already rides the snapshot, and the framed copy wins at apply);
 /// at rest, nothing is framed, so every window entry is `Placement::Detached`
 /// and `leaf_secret` is always present.
@@ -436,8 +430,8 @@ pub enum SessionMigrationPqInflight {
 pub struct SessionMigrationExport {
     pub state_seq: u64,
     /// Whether this session initiated (native `initiated`). Sourced as
-    /// "no acceptor-side bootstrap-KP commitment" — `receive` always pins one,
-    /// `initiate` never does.
+    /// "no acceptor-side bootstrap-KP commitment" — an acceptor always pins one,
+    /// an initiator never does.
     pub initiated: bool,
     pub identity: SessionMigrationIdentity,
     pub auth_mine: SessionMigrationPartySequence,
@@ -538,7 +532,7 @@ fn payload_contains_kp(payload: &[u8], kp_bytes: &[u8]) -> bool {
 /// credential binds `client_id`, or — the normal case for an established
 /// session, whose key packages were consumed by their joins — a freshly
 /// minted one, captured out of the store again so the export leaves no
-/// residue (single-homed, mirroring the `initiate` bootstrap-KP capture).
+/// residue (single-homed, mirroring the initiator's bootstrap-KP capture).
 ///
 /// `prefer_within` (the pre-establishment initiator's `initial_app_payload`)
 /// breaks a tie among several retained entries binding `client_id`: the one
@@ -622,7 +616,7 @@ fn export_pq_inflight(inner: &SessionInner) -> Result<Option<SessionMigrationPqI
                 .pending_side_band
                 .as_ref()
                 .ok_or(TwoMlsPqError::ArchiveInvalid)?;
-            let upd = match frame.frame.split_first() {
+            let upd = match frame.split_first() {
                 Some((&tag, upd)) if tag == PQ_REKEY_UPD_TAG => upd,
                 _ => return Err(TwoMlsPqError::ArchiveInvalid),
             };
@@ -817,35 +811,6 @@ pub(super) fn decoded_update_target(proposal_bytes: &[u8]) -> Option<(Vec<u8>, V
     let identity = update.signing_identity();
     let client_id = identity.credential.as_basic()?.identifier.clone();
     Some((client_id, identity.signature_key.as_bytes().to_vec()))
-}
-
-/// The leaf HPKE public key of the session's single staged Update
-/// (`staged_updates`), if still present in recv-classical's own-proposal
-/// cache. Test-only: an independent cross-check for `own_offer_window`'s
-/// `framed_leaf_key`. Gated on `cryptokit`, not just `#[cfg(test)]`, since
-/// every call site is a migration test requiring the CryptoKit
-/// representation.
-#[cfg(all(test, feature = "cryptokit"))]
-pub(super) fn staged_update_leaf_key<Cfg: mls_rs::client_builder::MlsConfig>(
-    recv_classical: &mls_rs::Group<Cfg>,
-    latest_own_offer: Option<&[u8]>,
-    provider: &impl CipherSuiteProvider,
-) -> Result<Option<Vec<u8>>> {
-    let Some(latest) = latest_own_offer else {
-        return Ok(None);
-    };
-    let Ok(latest_hash) = provider.hash(latest) else {
-        return Ok(None);
-    };
-    for entry in recv_classical
-        .own_proposals_for_swift_export()
-        .map_err(map_swift_export_err)?
-    {
-        if entry.message_hash == latest_hash {
-            return Ok(update_leaf_public_key(&entry.proposal));
-        }
-    }
-    Ok(None)
 }
 
 /// Dedupe `pending` entries by `key.signing_key`: a leaf re-proposing the
@@ -1077,7 +1042,7 @@ pub(super) const OWN_OFFER_WINDOW: usize = 102_400;
 
 /// Recv-classical's own-offer window: Update proposals from the own-proposal
 /// cache, excluding the entry `staged_updates`/`pending_proposal` frame while
-/// a `prepare_to_encrypt` is outstanding (its HPKE pair already rides the
+/// an encrypt-side prepare step is outstanding (its HPKE pair already rides the
 /// snapshot, so a second copy here would duplicate it). At rest, nothing is
 /// excluded this way. What remains is capped at `cap`, in two bands: band 2
 /// (presentation-changing — proposed identity differs from what the leaf
@@ -1239,23 +1204,15 @@ impl TwoMlsPqSession {
     /// `SessionArchive` from. See the module note for the totality rule and
     /// what still refuses.
     ///
-    /// Emits plaintext secret material — the caller seals (the
-    /// `ArchiveSink` contract). PQ secrets use the CryptoKit 96-byte
+    /// Emits plaintext secret material — the caller seals. PQ secrets use the CryptoKit 96-byte
     /// representation; under `awslc` the length guards fail as
     /// `ArchiveInvalid`.
     pub fn migration_export(&self) -> Result<SessionMigrationExport> {
         let mut inner = self.lock();
         let initiated = inner.expected_bootstrap_kp_commitment.is_none();
 
-        // `bind_apply_broken` is in-memory only: a restored session's
-        // converter never sets it from persisted rows, so it can only be
-        // live on the current process. Not corrupt — reload and export that
-        // row instead, so `Mls` (retryable), not `ArchiveInvalid`.
-        if inner.bind_apply_broken {
-            return Err(TwoMlsPqError::Mls);
-        }
         // `initial_return_kp` is never set by this product's own wrapper
-        // (only `setInitialAppPayload` is ever called) — impossible, not
+        // (the app only ever set the initial app payload) — impossible, not
         // merely unreached, so a live value here is corrupt.
         if inner.recv_group.is_none() && inner.initial_return_kp.is_some() {
             return Err(TwoMlsPqError::ArchiveInvalid);
@@ -1884,7 +1841,7 @@ impl TwoMlsPqSession {
                 pq_epoch: o.pq_epoch,
             }),
             pq_inflight,
-            pending_side_band: inner.pending_side_band.as_ref().map(|r| r.frame.clone()),
+            pending_side_band: inner.pending_side_band.clone(),
             peer_applied_send_epoch: inner.peer_applied_send_epoch,
             last_cross_injected: inner.last_cross_injected,
             last_cross_injected_pq: inner.last_cross_injected_pq,
@@ -1952,10 +1909,7 @@ impl TwoMlsPqSession {
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "cryptokit")]
-    use crate::test_utils::{
-        commitment_of, establish_confirmed_sessions, make_classical_kp, make_client,
-        make_combiner_kp,
-    };
+    use crate::test_fixtures;
     #[cfg(feature = "cryptokit")]
     use crate::{assert_ok, assert_some, TwoMlsPqError};
 
@@ -1969,7 +1923,8 @@ mod tests {
     #[cfg(feature = "cryptokit")]
     #[test]
     fn test_migration_export_established_session() {
-        let (alice, bob) = establish_confirmed_sessions();
+        let alice = assert_ok!(test_fixtures::rust_migration("established-initiator").restore());
+        let bob = assert_ok!(test_fixtures::rust_migration("established-acceptor").restore());
 
         let export = assert_ok!(alice.migration_export());
         assert!(export.initiated);
@@ -1997,10 +1952,7 @@ mod tests {
     #[cfg(feature = "cryptokit")]
     #[test]
     fn test_migration_export_pre_establishment_bare_initiator() {
-        let alice = make_client();
-        let bob = make_client();
-        let bob_kp = make_combiner_kp(&bob);
-        let session = assert_ok!(super::TwoMlsPqSession::initiate(alice, bob_kp, None));
+        let session = assert_ok!(test_fixtures::rust_migration("bare-initiator").restore());
         let export = assert_ok!(session.migration_export());
         assert!(export.recv_group.is_none());
         assert!(!export.send_group.classical.is_empty());
@@ -2026,47 +1978,30 @@ mod tests {
         assert!(export.leaf_keys.send_classical.current.is_some());
     }
 
-    /// The real app's shape: `PQSession.swift` mints and retains a return KP
-    /// before attaching the app payload. Proves `identity_kp` picks that
-    /// retained KP rather than minting a fresh one, by round-tripping the
-    /// exact KP bytes.
+    /// The real app's shape: the host mints and retains a return KP before attaching the app
+    /// payload, then sends a parked pre-establishment message (every one re-staples the
+    /// payload onto a fresh §A.1 envelope).
     #[cfg(feature = "cryptokit")]
     #[test]
     fn test_migration_export_pre_establishment_initiator_with_payload() {
-        let alice = make_client();
-        let bob = make_client();
-        let bob_kp = make_combiner_kp(&bob);
-        let session = assert_ok!(super::TwoMlsPqSession::initiate(
-            std::sync::Arc::clone(&alice),
-            bob_kp,
-            None
-        ));
-        // Mirrors `PQSession.swift`'s `createTwoMLSGroup`: mint (and retain) the return
-        // KP BEFORE attaching the payload.
-        let return_kp =
-            assert_ok!(alice.generate_key_package(crate::MlsCipherSuite::x25519_chacha()));
-        assert_ok!(session.set_initial_app_payload(b"host-signed-establishment".to_vec()));
-        // A parked pre-establishment app message: every pre-establishment
-        // `encrypt` re-staples the payload onto a fresh §A.1 envelope. Proves
-        // the session can still send before establishment with the payload
-        // attached.
-        assert_ok!(session.prepare_to_encrypt(None));
-        let framed = assert_ok!(session.encrypt(b"hello-before-establishment".to_vec()));
-        assert!(!framed.cipher_text.is_empty());
-
-        let export = assert_ok!(session.migration_export());
+        let row = test_fixtures::rust_migration("initiator-with-payload");
+        let export = assert_ok!(assert_ok!(row.restore()).migration_export());
+        // `identity_kp` picked the RETAINED return KP, not a fresh mint: the exported bare KP
+        // is stored in the row and is the same on every export.
+        let kp = &export.identity.classical_key_package;
+        assert!(row.checkpoint.windows(kp.len()).any(|w| w == kp.as_slice()));
+        assert_eq!(
+            *kp,
+            assert_ok!(assert_ok!(row.restore()).migration_export())
+                .identity
+                .classical_key_package
+        );
         assert!(export.recv_group.is_none());
         assert_eq!(
             export.initial_app_payload.as_deref(),
             Some(b"host-signed-establishment".as_slice())
         );
-        // `identity_kp` picked the RETAINED return KP, not a fresh mint — compare bare
-        // forms (`export.identity.classical_key_package` is bare; `return_kp` is the
-        // published, MLSMessage-framed form `generate_key_package` returns).
-        assert_eq!(
-            export.identity.classical_key_package,
-            assert_ok!(super::bare_kp(&return_kp))
-        );
+        assert!(!export.identity.classical_key_package.is_empty());
         assert_eq!(
             export
                 .identity
@@ -2082,58 +2017,130 @@ mod tests {
     }
 
     /// `initial_return_kp` is never set by this repo's own wrapper, so it's
-    /// treated as impossible: setting it directly must fail the export as
+    /// treated as impossible: a row that carries one fails the export as
     /// `ArchiveInvalid`.
     #[cfg(feature = "cryptokit")]
     #[test]
     fn test_migration_export_rejects_initial_return_kp_as_impossible() {
-        let alice = make_client();
-        let bob = make_client();
-        let bob_kp = make_combiner_kp(&bob);
-        let session = assert_ok!(super::TwoMlsPqSession::initiate(alice, bob_kp, None));
-        assert_ok!(session.set_initial_return_key_package(b"bare-classical-kp".to_vec()));
+        let session =
+            assert_ok!(test_fixtures::rust_migration("initial-return-kp-impossible").restore());
         assert!(matches!(
             session.migration_export(),
             Err(TwoMlsPqError::ArchiveInvalid)
         ));
+        let bare = assert_ok!(test_fixtures::rust_migration("bare-initiator").restore());
+        assert_ok!(bare.migration_export());
     }
 
     /// A fresh acceptor exports fine with its parked return welcome still
-    /// undrained: the app never drains `pending_outbound`, so refusing it
+    /// undrained: the app never drained `pending_outbound`, so refusing it
     /// would mean no acceptor session ever migrates. The export drops the
     /// parked copy; it still rides `current_staple` until this acceptor's
     /// first send-group commit.
     #[cfg(feature = "cryptokit")]
     #[test]
     fn test_migration_export_acceptor_pre_bootstrap() {
-        let alice = make_client();
-        let bob = make_client();
-        let alice_kp = make_classical_kp(&alice);
-        let bob_inv = assert_ok!(crate::key_packages::TwoMlsPqInvitation::restore(
-            assert_ok!(bob.generate_invitation(true))
-        ));
-        let bob_kp = bob_inv.combiner_key_package();
-        let alice_s = assert_ok!(super::TwoMlsPqSession::initiate(
-            std::sync::Arc::clone(&alice),
-            bob_kp,
-            None
-        ));
-        let commitment = commitment_of(&alice_s);
-        let opened =
-            assert_ok!(bob_inv.open_establishment(assert_some!(alice_s.pending_outbound())));
-        let bob_s = assert_ok!(bob_inv.receive(
-            assert_some!(opened.welcome),
-            alice_kp,
-            commitment,
-            b"tok".to_vec(),
-            None,
-            None,
-            None,
-        ));
-        let export = assert_ok!(bob_s.migration_export());
+        let session = assert_ok!(test_fixtures::rust_migration("acceptor-pre-bootstrap").restore());
+        let export = assert_ok!(session.migration_export());
         assert!(!export.initiated);
         assert!(export.send_group.pq.is_none());
         assert!(assert_some!(export.recv_group).pq.is_some());
         assert!(export.pq_leaf_custody.is_none());
+    }
+
+    /// The position of the earliest `[0x00 0x01][suite][len][group id]` run in `archive`: the
+    /// live GroupContext `Group::load` reads (the id can recur, e.g. in a creator's cached
+    /// creation record).
+    #[cfg(feature = "cryptokit")]
+    fn group_context_suite_offset(archive: &[u8], suite: u16, group_id: &[u8]) -> usize {
+        let mut pattern = vec![0x00u8, 0x01];
+        pattern.extend_from_slice(&suite.to_be_bytes());
+        pattern.push(group_id.len() as u8);
+        pattern.extend_from_slice(group_id);
+        assert_some!(archive
+            .windows(pattern.len())
+            .position(|w| w == pattern.as_slice()))
+            + 2
+    }
+
+    /// A restored classical group whose stored suite disagrees with the session's must refuse
+    /// `migration_export` — a wrong-suite derive is unrecoverable in the native bridge, and
+    /// `Group::load` accepts it because the classical provider recognizes several suites.
+    #[cfg(feature = "cryptokit")]
+    #[test]
+    fn test_migration_export_rejects_corrupted_classical_suite() {
+        let row = test_fixtures::rust_migration("established-acceptor");
+        let send_gid = assert_some!(assert_ok!(row.restore()).send_group_id())
+            .classical
+            .bytes;
+        assert_ok!(assert_ok!(row.restore_checkpoint_edited(|_| {})).migration_export());
+
+        let at = group_context_suite_offset(
+            &row.checkpoint,
+            u16::from(mls_rs::CipherSuite::CURVE25519_CHACHA),
+            &send_gid,
+        );
+        // 0x0003 (CURVE25519_CHACHA) -> 0x0002 (P256_AES128), still a recognized suite.
+        let restored = assert_ok!(row.restore_checkpoint_edited(|bytes| bytes[at + 1] = 0x02));
+        assert!(matches!(
+            restored.migration_export(),
+            Err(TwoMlsPqError::ArchiveInvalid)
+        ));
+    }
+
+    /// The PQ provider recognizes only ML-KEM-768, so a corrupted PQ suite already fails at
+    /// `Group::load` — unlike the classical half, it cannot restore and lie.
+    #[cfg(feature = "cryptokit")]
+    #[test]
+    fn test_migration_export_pq_suite_corruption_fails_at_restore() {
+        let row = test_fixtures::point("v0.21.0", "p3-steady", "acceptor");
+        let send_gid = assert_some!(assert_ok!(row.restore()).send_group_id())
+            .pq
+            .bytes;
+        assert!(!send_gid.is_empty());
+        assert_ok!(row.restore_checkpoint_edited(|_| {}));
+
+        let at = group_context_suite_offset(
+            &row.checkpoint,
+            u16::from(crate::providers::pq_cipher_suite()),
+            &send_gid,
+        );
+        assert!(matches!(
+            row.restore_checkpoint_edited(|bytes| bytes[at + 1] ^= 0x01),
+            Err(TwoMlsPqError::Mls)
+        ));
+    }
+
+    /// A corrupted custody signer with no other copy is indistinguishable from a no-custody
+    /// desync, so the export succeeds with `no_custody.recv_pq` set and legacy
+    /// `pq_leaf_custody` `None`.
+    #[cfg(feature = "cryptokit")]
+    #[test]
+    fn test_migration_export_no_custody_on_corrupted_signer() {
+        let row = test_fixtures::scenario(
+            "BornDedicatedMigrationTests/testMigratedBornDedicatedAcceptorKeepsMessagingAndCommittingWithRustPeer",
+            "bob",
+        );
+        let custody = assert_some!(
+            assert_ok!(assert_ok!(row.restore_checkpoint_edited(|_| {})).migration_export())
+                .pq_leaf_custody
+        );
+        // Stored in the CryptoKit raw‖public form.
+        let signer = [custody.pq_signing_key, custody.pq_signature_key].concat();
+        assert_eq!(signer.len(), 64);
+
+        let hits: Vec<_> = row
+            .checkpoint
+            .windows(signer.len())
+            .enumerate()
+            .filter(|(_, w)| *w == signer.as_slice())
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(hits.len(), 1, "expected a unique hit for the signer bytes");
+        let restored = assert_ok!(row.restore_checkpoint_edited(|bytes| bytes[hits[0]] ^= 0xFF));
+        let export = assert_ok!(restored.migration_export());
+        assert!(export.pq_leaf_custody.is_none());
+        assert!(export.leaf_keys.recv_pq.current.is_none());
+        assert!(assert_some!(export.deployed_state).no_custody.recv_pq);
     }
 }

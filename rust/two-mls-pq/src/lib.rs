@@ -4,20 +4,15 @@ mod invitation;
 mod key_package_store;
 pub mod key_packages;
 mod providers;
-mod psk;
 pub mod session;
 mod suite;
 #[cfg(test)]
 #[macro_use]
 mod test_macros;
 #[cfg(test)]
-mod demo;
-#[cfg(test)]
-mod test_utils;
+mod test_fixtures;
 
 pub use session::TwoMlsPqSession;
-
-use std::sync::Arc;
 
 #[uniffi::export]
 pub fn version() -> String {
@@ -34,6 +29,8 @@ pub fn version() -> String {
 /// or the error enum in this crate. The vendored Swift binding's consumer
 /// (AbstractTwoMLS) asserts the value at first construction, so a stale
 /// binding/binary pairing fails fast with an actionable message.
+// History: entries below that name operations (`receive`, `initiate`, `queue_proposal`, …)
+// predate v37, which removed those operations from the exported surface.
 // v2 (2026-07-07): TwoMlsPqDigest removed — digests are raw 32-byte SHA-256 values
 // (`Vec<u8>` fields on PrepareEncryptResult / QueuedRemoteProposal and in the
 // queue_proposal / proposal_context signatures).
@@ -508,7 +505,13 @@ pub fn version() -> String {
 // binding/binary pair would mis-read the export buffer; no wire, archive, or
 // error-variant change. The mls-rs pin moves to the fork's integration head for the
 // pending-signer, own-proposal, and pending-placement exports this needs.
-const BINDING_CONTRACT_VERSION: u64 = 36;
+//
+// v37: the exported surface is the archive readers only — `version`, `binding_contract_version`,
+// `decode_combiner_key_package`, `TwoMlsPqSession::{restore, migration_export, send_group_id}`
+// and `TwoMlsPqInvitation::{restore, migration_export}` with the records they reach. Every
+// live session and invitation operation, the archive sink, the principal and the frame and
+// key-package helpers left the FFI. No wire, archive or error-variant change.
+const BINDING_CONTRACT_VERSION: u64 = 37;
 
 /// See `BINDING_CONTRACT_VERSION`. Exported so the Swift layer can verify the
 /// binding it was generated with matches the binary it loaded.
@@ -521,14 +524,6 @@ pub fn binding_contract_version() -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ClientId {
     pub bytes: Vec<u8>,
-}
-
-/// The APQ epoch pair for the send group: the PQ side-band epoch and the classical
-/// (traditional) message epoch. Zeros until the corresponding group exists.
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct ApqEpochs {
-    pub pq_epoch: u64,
-    pub classical_epoch: u64,
 }
 
 /// MLS group identifier.
@@ -544,218 +539,17 @@ pub struct CombinerGroupId {
     pub pq: MlsGroupId,
 }
 
-/// Transport rendezvous channel identifier.
-/// Derived per epoch via `exportSecret(label="rendezvous", context="TwoMLS", len=32)`.
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct RendezvousId {
-    pub bytes: Vec<u8>,
-}
-
 // Digests cross this FFI as raw 32-byte values: SHA-256 over the stated object. That is
 // this library's OWN wire convention (matching the classical backend's values, so both
 // stacks bind the same bytes); the app layer wraps them in whatever typed-digest
 // encoding it uses. No app-layer type tags or enum values appear on this surface.
 
-/// Returned by `prepare_to_encrypt`. `proposal_message` is the staged Upd(self)
-/// proposal, raw — the exact message the paired `encrypt` staples and the peer
-/// independently digests; `proposal_hash` is its SHA-256. Both come from the same
-/// critical section, so a host binding a signature to the proposal (the anchor agent
-/// handoff signs `sha256(message)`, matching the classical backend) reads the bytes
-/// here and owns the digest convention — with no staged-slot read that a later prepare
-/// could have replaced. `encrypt` also binds `proposal_hash` into the app message's
-/// authenticated data, and the receiver reports the same value as
-/// `QueuedRemoteProposal.digest`. `did_commit` is false when stuck in a prior epoch
-/// (no pending remote proposal to commit).
-///
-/// PRE-ESTABLISHMENT carve-out (v15): an initiated session with no recv group yet
-/// prepares a NO-OP round — `proposal_message` is EMPTY (there is no recv group to
-/// stage an Upd into) and `proposal_hash` is the sha256 of the birth WELCOME instead,
-/// binding each pre-establishment app message to its establishment vector. The peer
-/// stages nothing from such frames (`DecryptResult.proposal` is absent).
-#[derive(Debug, uniffi::Record)]
-pub struct PrepareEncryptResult {
-    pub proposal_message: Vec<u8>,
-    pub proposal_hash: Vec<u8>,
-    /// The peer credential this round's commit CANONICALIZED, or `None` when it
-    /// canonicalized none — including on a committing round that folded nothing (a bind
-    /// discharging on its own; see `did_commit`). Not a synonym for `did_commit`.
-    pub committed_remote_client_id: Option<ClientId>,
-    pub did_commit: bool,
-}
-
-/// Returned by `encrypt`. `epochs` is the send group's APQ pair at send time —
-/// the PQ side-band epoch (0 while that half is deferred) and the classical
-/// message epoch the ciphertext was produced in.
-#[derive(Debug, uniffi::Record)]
-pub struct EncryptResult {
-    pub cipher_text: Vec<u8>,
-    pub sender: ClientId,
-    pub recipient: ClientId,
-    pub epochs: ApqEpochs,
-    /// The persistence `state_seq` this frame depends on: the seq at which the commit it
-    /// staples was persisted. If the frame publishes new stored-private-key material (it
-    /// staples a fresh commit), the app should wait until it has durably persisted this seq
-    /// before transmitting — otherwise a crash-restore could rewind past keys the peer will
-    /// rely on. A routine app message re-staples an already-persisted commit, so its
-    /// `depends_on_seq` is already durable and imposes no wait. See `ArchiveSink`.
-    ///
-    /// Boundary of the durability gate: only frames that publish key material are gated. A
-    /// routine app frame advances the sender ratchet but is NOT gated on that advance being
-    /// durable, so a crash-restore can rewind one generation and re-send it; MLS's per-message
-    /// random `reuse_guard` (RFC 9420 §5.3) is what bounds AEAD nonce reuse there (~2⁻³² residual),
-    /// not durability. This is deliberate — gating every app message on a disk write would be a
-    /// latency killer, and only key-material frames carry the rewind hazard the gate exists for.
-    pub depends_on_seq: u64,
-}
-
-/// Returned by `process_incoming`. Fields are `None` when not applicable to
-/// the message type (e.g. `application_message` is absent for proposals/commits).
-///
-/// When `pending_establishment` is `Some`, it is the ONLY populated field and
-/// NOTHING WAS PROCESSED: the frame carried a born-dedicated establishment
-/// handoff this session has not yet verified, the pause was a pure parse (no
-/// join, no consumption, no persist), and the frame must be re-presented via
-/// `process_incoming_approved` after the host verifies the envelope. Wrappers
-/// MUST surface this as a distinct, unmissable outcome — not an optional a
-/// caller can ignore.
-#[derive(Debug, uniffi::Record)]
-pub struct DecryptResult {
-    pub application_message: Option<MlsSenderMessage>,
-    pub proposal: Option<QueuedRemoteProposal>,
-    pub remote_commit: Option<CommitResult>,
-    pub pending_establishment: Option<PendingEstablishment>,
-}
-
-/// Contract 26: the paused surface of a born-dedicated establishment handoff.
-/// The host verifies `envelope` (the acceptor's signed delegation — its
-/// signatures bind the `welcome` bytes) out-of-band of this crate, derives the
-/// delegated creator id from the VERIFIED artifact, then re-presents the same
-/// frame via `process_incoming_approved(ciphertext, approved_envelope_digest:
-/// sha256(envelope), approved_welcome_digest: sha256(welcome),
-/// expected_creator:)` — BOTH digests, over exactly the two fields surfaced
-/// here, so the crate enforces the same (envelope, welcome) pair the host
-/// verified. Never resume a frame whose envelope failed verification — not
-/// resuming IS the rejection (nothing was consumed; the peer re-staples, and
-/// each re-delivery pauses again until the host classifies the session
-/// terminally).
-#[derive(Debug, uniffi::Record)]
-pub struct PendingEstablishment {
-    /// The opaque signed delegation blob, exactly as stapled by the acceptor.
-    pub envelope: Vec<u8>,
-    /// The spec-conformant `APQWelcome_A` bytes the envelope signs over — the
-    /// input the host's signature verification binds against.
-    pub welcome: Vec<u8>,
-}
-
-/// Decrypted application message with its verified sender identity.
-#[derive(Debug, uniffi::Record)]
-pub struct MlsSenderMessage {
-    pub app_message_data: Vec<u8>,
-    pub sender_client_id: ClientId,
-    pub epoch: u64,
-}
-
-/// A remote proposal queued for app-layer acceptance. `sender` sent the
-/// proposal; `proposing` is the client being proposed (differs when a client
-/// proposes its own rotation). `digest` is the SHA-256 of the proposal message
-/// (equal to the sender's `PrepareEncryptResult.proposal_hash`); `context` is
-/// the SHA-256 of the receive group's group id, used for ordering against the
-/// app-level sequence number.
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct QueuedRemoteProposal {
-    pub digest: Vec<u8>,
-    pub sender: ClientId,
-    pub proposing: ClientId,
-    pub context: Vec<u8>,
-}
-
-/// Result of processing a remote commit. `new_sender` is `None` in
-/// steady-state commits where only the recipient rotated.
-#[derive(Debug, uniffi::Record)]
-pub struct CommitResult {
-    pub new_sender: Option<ClientId>,
-    pub new_recipient: ClientId,
-}
-
-/// Credential state for one send direction. `Pending` means a rotation commit
-/// was sent but the opposing side has not yet committed their half.
-#[derive(Debug, Clone, uniffi::Enum)]
-pub enum PrincipalState {
-    Sync { client_id: ClientId },
-    Pending { old: ClientId, new: ClientId },
-}
-
-impl PrincipalState {
-    /// The current active client ID: the live identity for `Sync`, the pre-rotation one for `Pending`.
-    pub fn client_id(&self) -> ClientId {
-        match self {
-            Self::Sync { client_id } | Self::Pending { old: client_id, .. } => client_id.clone(),
-        }
-    }
-}
-
-/// Opaque serialised state as pushed to an [`ArchiveSink`]. Sessions restore from the
+/// Opaque serialised state as persisted by the host. Sessions restore from the
 /// two newest slots via `TwoMlsPqSession.restore(core:checkpoint:)`; invitations from
 /// their monolithic checkpoint via `TwoMlsPqInvitation.restore(archive:)`.
 #[derive(Debug, uniffi::Record)]
 pub struct Archive {
     pub bytes: Vec<u8>,
-}
-
-/// Which persistence slot a pushed blob targets — see [`ArchiveSink`]. `Core` holds
-/// everything except the two ML-KEM ratchet trees and is rewritten on every classical
-/// mutation; `Checkpoint` is the complete state (incl. the PQ trees) and is written on every
-/// PQ-touching mutation and at birth. Each slot is upserted atomically and independently, and
-/// a `Core` is only ever consistent with the latest `Checkpoint` (the PQ trees never change
-/// between checkpoints), so restore needs no cross-slot transaction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum BlobKind {
-    Core,
-    Checkpoint,
-}
-
-/// Foreign-implemented persistence hook: the object PUSHES its new state after every
-/// state-advancing mutation, inverting the old pull-`archive()` model (which was a move, not a
-/// copy — misusing it re-armed AEAD nonce reuse). Pass one per object at construction (or
-/// `None` to opt out, e.g. in tests).
-///
-/// Contract on the implementer:
-/// - `persist` is called OUTSIDE the object lock, on the calling Rust thread. It MUST be
-///   enqueue-only and non-blocking, and MUST NOT synchronously re-enter this library.
-/// - Exactly one blob per call. Atomically upsert the slot named by `kind` (write-temp-rename,
-///   or a DB row) — a single-object write, never a multi-object one.
-/// - Persists can arrive out of order; keep the newest `seq` per `kind`.
-/// - `archive` is PLAINTEXT SECRET MATERIAL (signing keys, epoch secrets, KEM material) — seal
-///   it before writing (the key belongs in the platform keystore).
-///
-/// Driving the object: mutate each session/invitation SEQUENTIALLY — one state-advancing FFI
-/// call at a time per object. The seq/blob-kind model assumes this. Concurrent mutation of one
-/// object can interleave pushes; the worst case a lost or out-of-order checkpoint across a crash
-/// then restores fail-closed (`ArchiveInvalid`), never a stale-PQ splice — an availability loss,
-/// not a safety one.
-///
-/// Transmission stays the app's concern: outbound frames carry `depends_on_seq`, and the app
-/// waits until it has durably persisted that `seq` before transmitting frames that publish
-/// stored-private-key material. "Durably persisted seq N" means CONTIGUOUSLY up to N — persist
-/// blobs in `seq` order so a durable `Core` at seq N implies the earlier `Checkpoint` bearing the
-/// PQ keys is durable too.
-#[uniffi::export(with_foreign)]
-pub trait ArchiveSink: Send + Sync {
-    fn persist(&self, seq: u64, kind: BlobKind, archive: Vec<u8>);
-}
-
-#[derive(Debug, uniffi::Record)]
-pub struct EpochRendezvous {
-    pub epoch: u64,
-    pub rendezvous_id: RendezvousId,
-}
-
-/// Combiner group IDs and per-epoch rendezvous channels the transport should
-/// listen on. Returned by `should_listen_on`.
-#[derive(Debug, uniffi::Record)]
-pub struct ListenChannels {
-    pub send_group: CombinerGroupId,
-    pub rendezvous_by_epoch: Vec<EpochRendezvous>,
 }
 
 /// MLS cipher suite identified by its IANA-registered u16 value (RFC 9420 §17.1).
@@ -765,80 +559,18 @@ pub struct MlsCipherSuite {
     value: u16,
 }
 
-impl MlsCipherSuite {
-    // RFC 9420 §17.1
-    pub const DHKEM_X25519_AES128: u16 = 0x0001;
-    pub const DHKEM_P256_AES128: u16 = 0x0002;
-    pub const DHKEM_X25519_CHACHA: u16 = 0x0003;
-    pub const DHKEM_X448_AES256: u16 = 0x0004;
-    pub const DHKEM_P521_AES256: u16 = 0x0005;
-    pub const DHKEM_X448_CHACHA: u16 = 0x0006;
-    pub const DHKEM_P384_AES256: u16 = 0x0007;
-    // Private range (0xF000–0xFFFF) — pending IANA assignment
-    /// MLS_128_ML_KEM_768_AES128GCM_SHA256_Ed25519 (0xFDEA, FIPS 203).
-    /// Private-range value; not assigned by draft-ietf-mls-pq-ciphersuites.
-    pub const ML_KEM_768: u16 = 0xFDEA;
-}
-
 #[uniffi::export]
 impl MlsCipherSuite {
-    /// Construct from a raw IANA cipher suite value.
-    #[uniffi::constructor]
-    pub fn new(value: u16) -> Arc<Self> {
-        Arc::new(Self { value })
-    }
-
-    /// MLS_128_ML_KEM_768_AES128GCM_SHA256_Ed25519 (0xFDEA, FIPS 203)
-    #[uniffi::constructor]
-    pub fn ml_kem_768() -> Arc<Self> {
-        Arc::new(Self {
-            value: Self::ML_KEM_768,
-        })
-    }
-
-    /// MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519 (0x0001)
-    #[uniffi::constructor]
-    pub fn x25519_aes128() -> Arc<Self> {
-        Arc::new(Self {
-            value: Self::DHKEM_X25519_AES128,
-        })
-    }
-
-    /// MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519 (0x0003)
-    #[uniffi::constructor]
-    pub fn x25519_chacha() -> Arc<Self> {
-        Arc::new(Self {
-            value: Self::DHKEM_X25519_CHACHA,
-        })
-    }
-
     /// The raw IANA-registered (or private-range) u16 value.
     pub fn value(&self) -> u16 {
         self.value
     }
-
-    /// True if this suite is the post-quantum component of the declared Combiner pair
-    /// (`TwoMlsSuite::CURRENT.pair().pq` — ML-KEM-768 today), the PQ half TwoMLS handles.
-    /// Use `is_combiner_classical` to identify the classical half before routing — do not
-    /// route a Combiner classical KP to mls-rs-uniffi-ios. Reads the declared suite, not a
-    /// local constant, so these routing predicates track a future suite variant.
-    ///
-    /// (Renamed from `is_supported` in binding contract v4: the name always meant "is the PQ
-    /// combiner suite", not "is a supported suite".)
-    pub fn is_combiner_pq(&self) -> bool {
-        self.value == u16::from(crate::suite::TwoMlsSuite::CURRENT.pair().pq)
-    }
-
-    /// True if this suite is the classical component of the declared Combiner pair
-    /// (`TwoMlsSuite::CURRENT.pair().classical` — 0x0003 today). When a key package with
-    /// this suite is paired with the declared PQ key package, both belong to TwoMLS as a
-    /// `CombinerKeyPackage` — do not route the classical half to mls-rs-uniffi-ios
-    /// independently.
-    pub fn is_combiner_classical(&self) -> bool {
-        self.value == u16::from(crate::suite::TwoMlsSuite::CURRENT.pair().classical)
-    }
 }
 
+/// The archive readers raise only `Mls`, `InvalidKeyPackage`, `MissingWelcome`,
+/// `DecryptionFailed`, `SessionNotReady`, `ArchiveInvalid`, `UnsupportedCipherSuite`,
+/// `CipherSuiteMismatch`, `ApqInfoMismatch` and `AppBindingMismatch`. Every other variant is
+/// retained so the enum's ordinals stay stable, and nothing in this package raises it.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum TwoMlsPqError {
     #[error("MLS group error")]
@@ -878,7 +610,7 @@ pub enum TwoMlsPqError {
     DuplicateSideBand,
     /// A single-use (not last-resort) invitation whose key package has already been consumed
     /// by an accepted session. Distinct from `DuplicateWelcome` (a per-remote replay guard):
-    /// a spent invitation rejects *every* further `receive`, from any remote. The app should
+    /// a spent invitation rejects *every* further welcome, from any remote. The app should
     /// discard it. A last-resort invitation never reports this.
     #[error("single-use invitation key package already consumed")]
     InvitationSpent,
@@ -910,16 +642,13 @@ pub enum TwoMlsPqError {
     UnexpectedWelcome,
     /// A principal ClientId supplied for announcement on the wire is empty. Empty is
     /// reserved: the rotation-commit discriminator is "empty authenticated_data = ratchet
-    /// commit", so an empty id could never be announced or observed by the peer. Raised by
-    /// `TwoMlsPqInvitation::receive(new_client_id: Some(vec![]))` and
-    /// `prepare_to_encrypt(Some(<empty id>))` (which lazily admits the candidate).
+    /// commit", so an empty id could never be announced or observed by the peer.
     #[error("principal client id must be non-empty")]
     InvalidClientId,
     /// An establishment identity failed to match: the remote's key package does not carry
-    /// the identity the caller said it expects (`receive(expected_remote:)` — checked
-    /// before any invitation state is claimed, so the invitation stays fully reusable),
-    /// the welcome's creator leaf does not match the supplied key package, or an A.3
-    /// bootstrap key package names a principal that is not the established peer.
+    /// the identity the caller expected, the welcome's creator leaf does not match the
+    /// supplied key package, or an A.3 bootstrap key package names a principal that is not
+    /// the established peer.
     #[error("remote identity does not match the expected principal")]
     RemoteIdentityMismatch,
     /// A credential failed the Authentication Service: an Update proposing an
@@ -936,9 +665,8 @@ pub enum TwoMlsPqError {
     /// post-commit epochs of both groups.
     #[error("APQInfo missing or inconsistent")]
     ApqInfoMismatch,
-    /// `install_sink` was called on an object that already has a persistence sink. Install
-    /// once, right after construction or restore — a second call would silently orphan the
-    /// first sink (its store would go stale with no further pushes), so it fails fast instead.
+    /// A persistence sink was installed on an object that already had one. Retained so the
+    /// error enum's ordinals stay stable. Nothing in this package raises it.
     #[error("a persistence sink is already installed")]
     SinkAlreadyInstalled,
     /// The `AppBinding` app-state binding failed verification: a welcome's binding does
@@ -950,8 +678,6 @@ pub enum TwoMlsPqError {
     /// the classical halves only), the extension is present but undecodable, or an EMPTY
     /// binding was supplied (reserved as invalid — an accidentally empty digest must not
     /// mint a bound-to-nothing session; `None` is the unbound state).
-    /// On `TwoMlsPqInvitation::receive` this is raised before any invitation state is
-    /// claimed, so the invitation stays fully reusable for the genuine welcome.
     //
     #[error("AppBinding missing, unexpected, or inconsistent")]
     AppBindingMismatch,
@@ -965,52 +691,32 @@ pub enum TwoMlsPqError {
     /// Route to re-establishment.
     #[error("bind discharge failed after the reservation was consumed; re-establish")]
     BindDischargeFailed,
-    /// Receiving on this session is broken: applying a peer's bind staple failed after
-    /// the round's secret was consumed, so the staple — which the peer re-sends on every
-    /// frame until its next commit, which evidence-gating now forbids it — can never
-    /// apply, and every inbound frame carrying it fails before its app message is
-    /// touched. SENDING still works. Unlike [`Self::BindDischargeFailed`] this is
-    /// in-memory only (inbound processing persists on success), so restoring from the
-    /// last persisted state recovers the round. Not reachable from an honest peer; how
-    /// critical it is depends on what the session is for, which is why it is queryable
-    /// (`pq_receive_broken`) rather than only thrown.
+    /// Receiving on a session was broken: applying a peer's bind staple failed after the
+    /// round's secret was consumed, so the staple can never apply. It was in-memory only,
+    /// so restoring from the last persisted state recovered the round. Retained so the
+    /// error enum's ordinals stay stable. Nothing in this package raises it.
     #[error("bind apply failed with the round secret consumed; receive is broken until restore")]
     BindApplyFailed,
-    /// The A.3 bootstrap key package does not match the commitment pinned at
-    /// establishment. The acceptor received `H(initiator's PQ keyPackage)` inside the
-    /// signed establishment payload (threaded in via `receive(bootstrap_kp_commitment:)`),
-    /// and the KP′ that arrived on the side-band hashes to something else — a substituted
-    /// or tampered key package, never honest traffic (the initiator sends exactly the KP
-    /// it committed to at `initiate`). Also raised for a malformed commitment supplied to
-    /// `receive` (wrong length — it could never match anything). Rejected before any
-    /// group is stood up, so the session state is untouched and the genuine KP′ still
-    /// completes the round.
+    /// The A.3 bootstrap key package did not match the commitment pinned at establishment
+    /// (`H(initiator's PQ keyPackage)`, carried in the signed establishment payload): a
+    /// substituted or tampered key package, never honest traffic. Retained so the error
+    /// enum's ordinals stay stable. Nothing in this package raises it.
     #[error("bootstrap key package does not match the establishment commitment")]
     BootstrapKpMismatch,
-    /// Contract 26, born-dedicated establishment. On the ACCEPTOR: a born-dedicated
-    /// session tried to emit — `prepare_to_encrypt`/`encrypt`, `pending_outbound`,
-    /// or a side-band take — before `install_establishment_envelope` supplied the
-    /// signed delegation its staple must carry (an undelegated dedicated credential
-    /// never reaches the wire). On the INITIATOR: a BARE welcome's creator leaf
-    /// differs from the invitation identity — a born-dedicated welcome must arrive
-    /// wrapped in the establishment handoff, so the un-enveloped form is rejected
-    /// at the join, fail-closed, with nothing consumed.
+    /// A born-dedicated session needed the signed establishment envelope that its staple
+    /// must carry, and had none: an undelegated dedicated credential never reaches the wire.
+    /// Retained so the error enum's ordinals stay stable. Nothing in this package raises it.
     #[error("born-dedicated establishment requires the signed envelope")]
     EstablishmentEnvelopeRequired,
-    /// Contract 26. The approved re-feed's `expected_creator` — the dedicated
-    /// client id the app read out of the VERIFIED delegation — does not match the
-    /// welcome's actual creator leaf: the delegation is genuine but was issued for
-    /// a different key than the session actually runs under. A security rejection,
-    /// not a retry. The join is discarded whole (memory-only until the success
-    /// persist), so nothing was consumed.
+    /// The creator a verified delegation names does not match the welcome's actual creator
+    /// leaf: the delegation is genuine but was issued for a different key than the session
+    /// runs under. A security rejection, not a retry. Retained so the error enum's ordinals
+    /// stay stable. Nothing in this package raises it.
     #[error("establishment delegation names a different creator than the welcome")]
     EstablishmentCreatorMismatch,
-    /// Contract 26. `install_establishment_envelope` was called with bytes that
-    /// differ from an envelope already installed. One session gets exactly one
-    /// envelope (its signatures bind this session's welcome; a second distinct
-    /// envelope can only be a host bug), so the conflict is loud rather than a
-    /// silent replace. Re-installing the SAME bytes is an idempotent no-op.
-    ///
+    /// A second, different establishment envelope was supplied to a session that already
+    /// held one. Retained so the error enum's ordinals stay stable. Nothing in this package
+    /// raises it.
     #[error("a different establishment envelope is already installed")]
     EstablishmentEnvelopeConflict,
     /// An application message whose message key this group has already spent — a replay, the
@@ -1040,7 +746,7 @@ pub enum TwoMlsPqError {
     /// LATCHED and ARCHIVED, unlike its two siblings, and the difference is not a
     /// preference. `BindApplyFailed` may be in-memory because inbound processing persists
     /// on SUCCESS only, so a restore predates the failed take. These triggers run inside
-    /// `mutate_and_persist`, which pushes even on `Err` because their partial mutations are
+    /// the mutate-and-persist step, which pushes even on `Err` because their partial mutations are
     /// real — so the tear reaches the blob and a restore reproduces it. A verdict that did
     /// not ride beside it would restore a session that reports healthy and deadlocks.
     ///
@@ -1049,19 +755,14 @@ pub enum TwoMlsPqError {
     /// round which never closed as already done. CLASSICAL MESSAGING IS UNAFFECTED: send and
     /// receive both keep working and an already-reserved bind still discharges. Not
     /// reachable from any honest flow (a peer-forced trigger failure is refused in the guard
-    /// phase before anything is consumed); route to re-establishment. Queryable via
-    /// `pq_side_band_wedged`.
+    /// phase before anything is consumed); route to re-establishment.
     #[error("PQ bind trigger failed past its point of no return; re-establish")]
     BindTriggerFailed,
-    /// `export_attachment_cek_recv` was asked for an epoch this session never ledgered
-    /// (GER-1985): either the epoch predates `ATTACHMENT_LEDGER_WINDOW`'s retention, or
-    /// `remember_recv_attachment_component` lost the race with a commit that advanced
-    /// past it before capturing it (best-effort by design — see its doc comment).
-    /// RETRIABLE from the app's perspective in neither sense of "try again now" (the
-    /// component is gone for good once evicted or missed) nor "this frame is broken" (the
-    /// frame itself decrypted fine) — it means the attachment behind this specific frame
-    /// cannot be opened by this session and the app should treat the fetch as failed, not
-    /// retry it against this session.
+    /// An attachment key was requested for an epoch the session never ledgered: the epoch
+    /// predates the ledger's retention, or a commit advanced past it before it was
+    /// captured. The component is gone for good, so the attachment behind that frame
+    /// cannot be opened by this session. Retained so the error enum's ordinals stay stable.
+    /// Nothing in this package raises it.
     //
     // Deliberately the LAST variant: uniffi numbers error cases by position, so appending
     // keeps every prior variant's ordinal stable. Keep appending future variants here (the
@@ -1069,17 +770,6 @@ pub enum TwoMlsPqError {
     // renumber the survivors).
     #[error("no ledgered attachment component for the requested epoch")]
     AttachmentComponentUnavailable,
-}
-
-/// The protocol digest over `bytes` — the single hashing primitive behind every
-/// digest this crate emits (proposal digests, ordering contexts, session ids).
-/// A facet of the declared suite (`TwoMlsSuite::CURRENT.digest`, SHA-256 today),
-/// dispatched infallibly. One implementation, so the "both sides derive the same
-/// value" invariants cannot split across call sites. The name stays `sha256`
-/// while the current suite's hash is SHA-256; a suite whose digest differs
-/// renames it.
-pub(crate) fn sha256(bytes: &[u8]) -> Vec<u8> {
-    crate::suite::TwoMlsSuite::CURRENT.digest(bytes)
 }
 
 impl From<mls_rs::error::MlsError> for TwoMlsPqError {
@@ -1105,11 +795,3 @@ impl From<apq::CombinerError> for TwoMlsPqError {
 }
 
 pub type Result<T> = std::result::Result<T, TwoMlsPqError>;
-
-#[cfg(test)]
-mod tests {
-    // The session-id derivation was removed in contract 32 — the session id is the
-    // initiator's random group id (see `TwoMlsPqSession::send_group_id` and the
-    // session-id tests in `session::tests`). Nothing pair-hash-shaped remains to unit-test
-    // here.
-}

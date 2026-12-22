@@ -1,0 +1,16 @@
+{
+  "bindingContractVersion" : 36,
+  "freezeStep" : {
+    "invitation" : 0
+  },
+  "kind" : {
+    "invitation" : "invitation"
+  },
+  "notes" : {
+
+  },
+  "sendGroupId" : {
+
+  },
+  "steps" : 1
+}

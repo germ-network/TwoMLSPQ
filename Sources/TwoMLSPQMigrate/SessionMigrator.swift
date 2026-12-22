@@ -12,8 +12,8 @@ import TwoMLSPQSession
 // and mints a native session `SecretArchive` via twomlspq-swift's
 // `SessionMigration.mintArchive`. The mint restores every group half from its
 // format-2 snapshot and trial-restores a checkpoint-kind archive, so a
-// mis-mapped part fails LOUDLY here — the differential test (see
-// TwoMLSPQMigrateTests) turns that into a migration regression gate.
+// mis-mapped part fails LOUDLY here — the corpus tests (see
+// TwoMLSPQMigrateTests) turn that into a migration regression gate.
 //
 // Unlike the invitation mint this one is NOT provider-free: the per-group
 // ingress restores each snapshot with its half's `CipherSuiteProvider`.
@@ -25,8 +25,7 @@ import TwoMLSPQSession
 // `mint(kind:from:...)`, never folded into the session archive.
 
 /// Migrates a legacy Rust session to a native, unsealed session
-/// `SecretArchive` — the app seals before persisting (this inherits the Rust
-/// `ArchiveSink` contract: the export carries PLAINTEXT secret material and
+/// `SecretArchive` — the app seals before persisting (the export carries PLAINTEXT secret material and
 /// the caller owns its sealing).
 @available(iOS 26, macOS 26, *)
 public enum SessionMigrator {
@@ -266,7 +265,7 @@ public enum SessionMigrator {
 			},
 			pqLeafSecretKey: SecretBytes(bytes: identity.pqLeafSecretKey),
 			// The native session path never carries a PQ init secret (cleared
-			// at `initiate` before any archive can exist); the mint rejects one
+			// at initiation before any archive can exist); the mint rejects one
 			// unconditionally, and the Rust export never emits one.
 			pqInitSecretKey: nil,
 			classicalKeyPackage: identity.classicalKeyPackage,
