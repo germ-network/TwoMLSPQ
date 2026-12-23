@@ -29,8 +29,8 @@ let twoMLSPQrs: Target =
 	: .binaryTarget(
 		name: "TwoMLSPQrs",
 		url:
-			"https://github.com/germ-network/TwoMLSPQ/releases/download/v0.10.0/TwoMLSPQ.xcframework.zip",
-		checksum: "897071cf3ba8fd278c205aa13dcea3303dc01195167dc39e7eabc7510db51dee"
+			"https://github.com/germ-network/TwoMLSPQ/releases/download/v0.23.0/TwoMLSPQ.xcframework.zip",
+		checksum: "2edc41b4a3831b9b426b6a60912497abc9e800303dffd8ac032f8b75e29f3d97"
 	)
 
 let package = Package(
