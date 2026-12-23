@@ -44,7 +44,8 @@ ARM64E_TARGET="arm64e-apple-ios"
 BUILD_FLAGS=(--release --package "$CRATE" --no-default-features --features cryptokit
     --crate-type staticlib,cdylib)
 
-# Stable cross-compile targets: iOS sim (arm64), iOS device, macOS. Shared by rustup target-add and the per-target bridge purge below.
+# Stable cross-compile targets: iOS sim (arm64), iOS device, macOS. Shared by rustup
+# target-add and the per-target bridge purge below.
 TARGETS=(aarch64-apple-ios-sim aarch64-apple-ios aarch64-apple-darwin)
 
 # Swift build-system shim. mls-rs-crypto-cryptokit's build.rs runs a bare `swift build`
@@ -228,8 +229,9 @@ xcodebuild -create-xcframework \
 #
 # This makes the ARCHIVE step deterministic. Whether the whole build is depends on the
 # compiler output too (the libraries embed absolute source paths for panic locations, which
-# are stable within a CI runner but differ from a dev machine). That is fine: the reuse decision compares checksums, so residual
-# nondeterminism costs a redundant publish, never a wrong one. -y still preserves the macOS
+# are stable within a CI runner but differ from a dev machine). That is fine: the reuse
+# decision compares checksums, so residual nondeterminism costs a redundant publish, never
+# a wrong one. -y still preserves the macOS
 # versioned framework's symlinks (Versions/Current, etc.) instead of dereferencing them into
 # duplicated content.
 (
