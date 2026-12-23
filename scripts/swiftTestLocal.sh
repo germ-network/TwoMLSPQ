@@ -24,6 +24,5 @@ cp bindings/two_mls_pq.swift Sources/TwoMLSPQBinding/two_mls_pq.swift
 
 export TWOMLSPQ_LOCAL_XCFRAMEWORK=1
 
-# 3. Run the suites against the local framework (SwiftPM resolves the
-#    macOS binaryTarget framework's rpath for the test bundle — no dlopen dance needed).
+# 3. Run the suites against the local (static) framework.
 swift test "$@"
